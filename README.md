@@ -16,10 +16,12 @@
 
 稳定版支持从前两个稳定版和同版本最后一个预览版升级。公测版支持从当前稳定版和同版本上一轮预览版升级。节省不足 10% 的补丁不发布。工作流校验上游下载，逐个还原补丁并核对官方文件摘要，再上传草稿。GitHub 返回的大小和摘要全部一致后才公开。中断的草稿可重试，已有公开文件不会被覆盖。
 
+计划时间为北京时间每天 02:17、08:17、14:17、20:17。GitHub 可能延迟运行。公开仓库连续 60 天没有活动时，计划可能被停用。可在 [Actions 页面](https://github.com/keleus/maa-core-delta/actions/workflows/runtime.yml)检查并重新启用。详见 [GitHub 的定时触发说明](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)。
+
 可以在 Actions 中手动运行。默认只验证，勾选 `publish` 才会发布。仓库内置的 `GITHUB_TOKEN` 只需本仓库的 `contents: write`。本地验证需要 Python 3.11+、Info-ZIP 3.0、curl 和已登录的 GitHub CLI。
 
 ```sh
-python3 -B -m unittest -v
+python3 -B -m unittest -bv
 python3 -Bu publish.py
 ```
 

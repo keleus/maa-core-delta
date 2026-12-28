@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import random
 import subprocess
@@ -98,6 +99,67 @@ class ReleaseTests(unittest.TestCase):
         existing["assets"][0]["digest"] = "sha256:" + "0" * 64
         with self.assertRaises(ValueError):
             publish.complete(target, existing)
+
+    def test_resume_draft_by_id_and_publish_only_after_verifying_attachments(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_SHA="1" * 40):
+            folder = Path(tmp)
+            archive = folder / self.item("v1.2.3").name
+            archive.write_bytes(b"verified archive")
+            target = Runtime("v1.2.3", archive.stat().st_size, delta.sha256(archive))
+            full = dict(name=target.name, size=target.size, digest=target.digest, state="uploaded")
+            draft = dict(id=123, tag_name=target.tag, author={"login": "github-actions[bot]"},
+                         draft=True, prerelease=False, assets=[full])
+            uploads = []
+
+            def upload(draft_id, path):
+                self.assertEqual(draft_id, 123)
+                uploads.append(path.name)
+                asset = dict(name=path.name, size=path.stat().st_size, digest=delta.sha256(path),
+                             state="uploaded")
+                draft["assets"].append(asset)
+                return asset
+
+            def request(endpoint, *args):
+                self.assertEqual(endpoint, f"repos/{publish.REPO}/releases/123")
+                self.assertEqual(len(draft["assets"]), 2)
+                if "PATCH" in args:
+                    self.assertIn("draft=false", args)
+                    self.assertIn("make_latest=true", args)
+                    return draft | {"draft": False}
+                return draft
+
+            with patch("publish.api", side_effect=request) as api, patch("publish.upload_file", side_effect=upload):
+                publish.publish(target, [], draft, folder, True)
+                self.assertEqual(api.call_count, 2)
+                self.assertEqual(uploads, ["manifest.json"])
+                full["digest"] = "sha256:" + "0" * 64
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    publish.publish(target, [], draft, folder, True)
+                self.assertEqual(api.call_count, 2)
+                self.assertEqual(uploads, ["manifest.json"])
+
+    def test_untrusted_or_corrupt_draft_never_goes_live(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_SHA="1" * 40):
+            folder = Path(tmp)
+            archive = folder / self.item("v1.2.3-beta.1").name
+            archive.write_bytes(b"runtime")
+            target = Runtime("v1.2.3-beta.1", archive.stat().st_size, delta.sha256(archive))
+            draft = dict(id=456, tag_name=target.tag, author={"login": "someone"},
+                         draft=True, prerelease=True, assets=[])
+            with patch("publish.api", return_value=draft) as api, patch("publish.upload_file") as upload:
+                with self.assertRaisesRegex(ValueError, "unexpected draft"):
+                    publish.publish(target, [], draft, folder, True)
+                api.assert_not_called()
+                upload.assert_not_called()
+                draft["author"]["login"] = "github-actions[bot]"
+                upload.return_value = dict(name=target.name, size=target.size, digest="broken",
+                                           state="uploaded")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    publish.publish(target, [], None, folder, True)
+                api.assert_called_once()
+                self.assertIn("POST", api.call_args.args)
+                self.assertIn("prerelease=true", api.call_args.args)
+                upload.assert_called_once_with(456, archive)
 
     def test_corrupt_cached_full_package_is_rejected(self):
         target = self.item("v1.2.3")
