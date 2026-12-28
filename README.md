@@ -1,0 +1,32 @@
+# MaaCore macOS 完整包与增量补丁
+
+为 [MaaMac](https://github.com/keleus/maa-mac) 提供的非官方分发仓库。MaaCore 由 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) 构建。本仓库不改动官方运行库，也不发布 MaaMac 应用或独立的游戏资源热更新。
+
+[最新稳定版](https://github.com/keleus/maa-core-delta/releases/latest) · [全部版本与公测版](https://github.com/keleus/maa-core-delta/releases)
+
+## 如何下载
+
+- **首次安装或缺少核心**时使用 `MAA-<版本>-macos-runtime-universal.zip`。文件名、文件大小和 SHA-256 都与官方 GitHub Release 一致。
+- **已有旧版**时，由支持增量的 MaaMac 选择 `MaaCore-<旧版>-to-<新版>-macos-universal.delta.zip`。仅支持列出的直达路径。请勿将补丁解压到运行目录。
+- 每个版本的 `manifest.json` 列出完整包、来源、补丁基线和 SHA-256。安装前应独立核对[官方发布](https://github.com/MaaAssistantArknights/MaaAssistantArknights/releases)的完整包大小和 SHA-256。
+
+## 发布流程
+
+[GitHub Actions](.github/workflows/runtime.yml) 每 6 小时检查一次上游。稳定版取官方 latest，公测版取最近 30 个 Release 中版本号高于稳定版的最新 beta 或 rc。内测构建由 MaaMac 单独处理。已发布的版本仅核对元数据，跳过归档下载。上游同名 ZIP 摘要变化会停止发布，留给维护者检查。
+
+稳定版支持从前两个稳定版和同版本最后一个预览版升级。公测版支持从当前稳定版和同版本上一轮预览版升级。节省不足 10% 的补丁不发布。工作流校验上游下载，逐个还原补丁并核对官方文件摘要，再上传草稿。GitHub 返回的大小和摘要全部一致后才公开。中断的草稿可重试，已有公开文件不会被覆盖。
+
+可以在 Actions 中手动运行。默认只验证，勾选 `publish` 才会发布。仓库内置的 `GITHUB_TOKEN` 只需本仓库的 `contents: write`。本地验证需要 Python 3.11+、Info-ZIP 3.0、curl 和已登录的 GitHub CLI。
+
+```sh
+python3 -B -m unittest -v
+python3 -Bu publish.py
+```
+
+## 补丁格式 v1
+
+补丁是包含三个条目的 ZIP。内部 `manifest.json` 绑定来源版本、目标版本、目标 ZIP 大小和摘要。每条 `files` 记录依次为已安装文件的相对路径、在目标 ZIP 中的压缩数据偏移、压缩长度、原始长度、要替换的 4 KiB 块序号列表。文件按目标偏移递增，块按序号递增，最后一块可能不足 4 KiB。
+
+`blocks` 按清单顺序提供替换字节。安装器仅读取旧版核心目录里的普通文件，在临时目录合成副本，用 Info-ZIP 的 `-9 -X` 重压。每个压缩数据段之间的原始 ZIP 字节取自 `literals`，包括新增文件、无法复用的内容和中央目录。删除的文件不会进入新版。最终结果必须逐字节还原官方 ZIP，重压不兼容或本地文件损坏时应回退到完整包。
+
+脚本采用 [AGPL-3.0-only](LICENSE)。官方运行库和资源沿用各自许可。发布说明提供对应版本的源码、许可和用户协议链接。使用前请阅读 [MAA 用户协议](https://github.com/MaaAssistantArknights/MaaAssistantArknights/blob/dev-v2/terms-of-service.md)。
