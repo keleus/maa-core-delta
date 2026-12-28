@@ -1,6 +1,7 @@
 """Mirror official macOS runtimes and publish verified, direct upgrade patches."""
 import argparse
 from dataclasses import dataclass
+from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
@@ -85,8 +86,28 @@ def plan(stable, history):
         yield latest, [stable] + same[:1]
 
 
-def api(endpoint):
-    return json.loads(subprocess.check_output(["gh", "api", endpoint]))
+def api(endpoint, *args):
+    return json.loads(subprocess.check_output(["gh", "api", endpoint, *args]))
+
+
+def upload_file(draft_id, path):
+    # Use the draft ID, including before the tag or release is visible in lists.
+    conn = HTTPSConnection("uploads.github.com", timeout=300)
+    try:
+        with path.open("rb") as data:
+            conn.request("POST", f"/repos/{REPO}/releases/{draft_id}/assets?name={path.name}",
+                         body=data, headers={
+                             "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                             "Content-Length": str(path.stat().st_size),
+                             "Content-Type": "application/zip" if path.suffix == ".zip" else "application/json",
+                             "User-Agent": "maa-core-delta",
+                         })
+        response = conn.getresponse()
+        if response.status != 201:
+            raise RuntimeError(f"upload failed for {path.name}: HTTP {response.status}")
+        return json.load(response)
+    finally:
+        conn.close()
 
 
 def get_release(tag):
@@ -154,33 +175,37 @@ def publish(target, bases, existing, folder, upload):
     files.append(output)
     if not upload:
         return
-    gh = ["gh", "release"]
-    repo = ["--repo", REPO]
-    if existing is None:
-        subprocess.run(gh + ["create", target.tag] + repo + [
-            "--draft", "--target", os.environ["GITHUB_SHA"], "--title", f"MaaCore {target.tag} · macOS",
-            "--prerelease=" + str(target.beta).lower(), "--notes", "\n\n".join(notes)], check=True)
-    elif existing["prerelease"] != target.beta:
-        raise ValueError("unexpected draft channel")
-    # Resume an interrupted draft without ever replacing an existing public file.
-    draft = get_release(target.tag)
-    if not draft or not draft["draft"]:
-        raise ValueError("refusing to upload to a published release")
+    base_url = f"repos/{REPO}/releases"
+    draft = existing
+    if draft is None:
+        draft = api(base_url, "-X", "POST", "-f", f"tag_name={target.tag}", "-F", "draft=true",
+                    "-f", "target_commitish=" + os.environ["GITHUB_SHA"],
+                    "-F", "prerelease=" + str(target.beta).lower(),
+                    "-f", f"name=MaaCore {target.tag} · macOS", "-f", "body=" + "\n\n".join(notes))
+    if (not draft["draft"] or draft["tag_name"] != target.tag or draft["prerelease"] != target.beta
+            or draft["author"]["login"] != "github-actions[bot]"):
+        raise ValueError("unexpected draft, refusing to upload")
     expected = {f.name: (f.stat().st_size, delta.sha256(f)) for f in files}
     present = {a["name"] for a in draft["assets"]}
     if not present <= expected.keys():
         raise ValueError("unexpected attachments in draft")
     verify_assets(draft, {name: expected[name] for name in present})
-    missing = [f for f in files if f.name not in present]
-    if missing:
-        subprocess.run(gh + ["upload", target.tag] + repo + missing, check=True)
-    draft = api(f"repos/{REPO}/releases/{draft['id']}")
-    if not draft["draft"] or draft["tag_name"] != target.tag or len(draft["assets"]) != len(files):
+    for path in files:
+        if path.name not in present:
+            print(f"Uploading {path.name}", flush=True)
+            asset = upload_file(draft["id"], path)
+            verify_assets({"assets": [asset]}, {path.name: expected[path.name]})
+    endpoint = f"{base_url}/{draft['id']}"
+    check = api(endpoint)
+    if not check["draft"] or check["tag_name"] != target.tag or len(check["assets"]) != len(files):
         raise ValueError("unexpected draft state")
-    verify_assets(draft, expected)
-    subprocess.run(gh + ["edit", target.tag] + repo + [
-        "--draft=false", "--latest=" + str(not target.beta).lower()], check=True)
-    verify_assets(api(f"repos/{REPO}/releases/tags/{target.tag}"), expected)
+    verify_assets(check, expected)
+    published = api(endpoint, "-X", "PATCH", "-F", "draft=false",
+                    "-f", "make_latest=" + str(not target.beta).lower(),
+                    "-f", "target_commitish=" + os.environ["GITHUB_SHA"])
+    if not complete(target, published):
+        raise ValueError("release is still a draft")
+    verify_assets(published, expected)
     print(f"Published https://github.com/{REPO}/releases/tag/{target.tag}")
 
 
