@@ -93,11 +93,13 @@ def copy_exact(src, dst, size):
         size -= len(data)
 
 
-def build(old_path, new_path, patch, source, target):
+def build(old_path, new_path, patch, source, target, *, inner=None, prefix=0):
     """Keep ZIP headers, directories, symlinks and changed members verbatim."""
+    # A stored Actions artifact wraps the runtime ZIP. Offsets and literals
+    # must refer to the outer file covered by the official SHA-256.
     files = []
     blocks = bytearray()
-    with (ZipFile(old_path) as old, ZipFile(new_path) as new, new_path.open("rb") as raw,
+    with (ZipFile(old_path) as old, ZipFile(inner or new_path) as new, new_path.open("rb") as raw,
           ZipFile(patch, "w") as out, out.open(entry("literals"), "w") as literals):
         base = members(old)
         cursor = 0
@@ -108,7 +110,7 @@ def build(old_path, new_path, patch, source, target):
             if reused is None:
                 continue
             indexes, edits = reused
-            offset = data_start(raw, item)
+            offset = prefix + data_start(new.fp, item)
             raw.seek(cursor)
             copy_exact(raw, literals, offset - cursor)
             cursor = offset + item.compress_size

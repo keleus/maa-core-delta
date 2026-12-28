@@ -112,11 +112,19 @@ def upload_file(draft_id, path):
 
 def get_release(tag):
     # The list endpoint also sees unpublished drafts owned by this workflow.
-    releases = api(f"repos/{REPO}/releases?per_page=100")
-    matches = [r for r in releases if r["tag_name"] == tag]
-    if len(matches) > 1:
-        raise ValueError(f"duplicate releases for {tag}")
-    return matches[0] if matches else None
+    page = 1
+    while True:
+        releases = api(f"repos/{REPO}/releases?per_page=100&page={page}")
+        matches = [r for r in releases if r["tag_name"] == tag]
+        if len(matches) > 1:
+            raise ValueError(f"duplicate releases for {tag}")
+        if matches:
+            return matches[0]
+        # Alpha always checks the most recent run. Stable and beta may have
+        # been pushed off the first page by frequent Alpha releases.
+        if len(releases) < 100 or tag.startswith("alpha-"):
+            return None
+        page += 1
 
 
 def verify_assets(release, expected):
@@ -147,29 +155,36 @@ def publish(target, bases, existing, folder, upload):
                 "full": {"name": target.name, "size": target.size, "digest": target.digest},
                 "patches": []}
     notes = [
-        f"非官方 macOS 通用运行库镜像，供 [MaaMac](https://github.com/keleus/maa-mac) 使用。"
+        f"非官方 macOS 通用运行库镜像，供 [MaaMyGO](https://github.com/keleus/maa-mygo) 使用。"
         f"完整 ZIP 与 [MAA 官方发布](https://github.com/{UPSTREAM}/releases/tag/{target.tag}) 逐字节一致。",
-        f"首次安装请下载 `{target.name}`。增量包由 MaaMac 自动应用，不能直接解压覆盖。",
+        f"首次安装请下载 `{target.name}`。增量包由 MaaMyGO 自动应用，不能直接解压覆盖。",
         f"完整包 SHA-256 `{target.digest[7:]}`",
         f"[对应版本源码](https://github.com/{UPSTREAM}/tree/{target.tag}) · "
         f"[上游许可](https://github.com/{UPSTREAM}/blob/{target.tag}/LICENSE) · "
         f"[用户协议](https://github.com/{UPSTREAM}/blob/{target.tag}/terms-of-service.md)",
     ]
     for base in bases:
-        source = base.download(folder)
-        patch = folder / f"MaaCore-{base.tag}-to-{target.tag}-macos-universal.delta.zip"
-        delta.build(source, full, patch, base.tag, target.tag)
-        size = patch.stat().st_size
-        if size >= target.size * 0.9:
-            print(f"{base.tag} → {target.tag} saves less than 10%, keeping full ZIP only")
-            continue
-        delta.verify(source, patch, target.size, target.digest)
-        manifest["patches"].append({"from": base.tag, "source_digest": base.digest,
-                                    "name": patch.name, "size": size, "digest": delta.sha256(patch)})
-        files.append(patch)
-        stat = f"{base.tag} → {target.tag} · {size / 1e6:.2f} MB · 节省 {1 - size / target.size:.1%}"
-        print(f"Verified {stat}", flush=True)
-        notes.append(stat)
+        add_patch(target, base.tag, base.digest, base.download(folder), full, manifest, files, notes)
+    finish(target, existing, manifest, files, notes, folder, upload)
+
+
+def add_patch(target, source_tag, source_digest, source, full, manifest, files, notes, **payload):
+    patch = full.parent / f"MaaCore-{source_tag}-to-{target.tag}-macos-universal.delta.zip"
+    delta.build(source, full, patch, source_tag, target.tag, **payload)
+    size = patch.stat().st_size
+    if size >= target.size * 0.9:
+        print(f"{source_tag} → {target.tag} saves less than 10%, skipping patch")
+        return
+    delta.verify(source, patch, target.size, target.digest)
+    manifest["patches"].append({"from": source_tag, "source_digest": source_digest,
+                                "name": patch.name, "size": size, "digest": delta.sha256(patch)})
+    files.append(patch)
+    stat = f"{source_tag} → {target.tag} · {size / 1e6:.2f} MB · 节省 {1 - size / target.size:.1%}"
+    print(f"Verified {stat}", flush=True)
+    notes.append(stat)
+
+
+def finish(target, existing, manifest, files, notes, folder, upload):
     output = folder / "manifest.json"
     output.write_text(json.dumps(manifest, indent=2) + "\n")
     files.append(output)
@@ -203,7 +218,8 @@ def publish(target, bases, existing, folder, upload):
     published = api(endpoint, "-X", "PATCH", "-F", "draft=false",
                     "-f", "make_latest=" + str(not target.beta).lower(),
                     "-f", "target_commitish=" + os.environ["GITHUB_SHA"])
-    if not complete(target, published):
+    if (published["draft"] or published["tag_name"] != target.tag
+            or published["prerelease"] != target.beta):
         raise ValueError("release is still a draft")
     verify_assets(published, expected)
     print(f"Published https://github.com/{REPO}/releases/tag/{target.tag}")
