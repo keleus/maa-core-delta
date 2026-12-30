@@ -1,4 +1,4 @@
-"""Only the latest verified, mirrored dev-v2 Alpha can enter the Mac workflow."""
+"""Publish only the latest verified, mirrored dev-v2 Alpha."""
 import dataclasses
 import json
 import os
@@ -116,9 +116,16 @@ def present(target):
 
 
 def plan(force=False):
-    runtime, _ = alpha.latest()
+    runtime, previous = alpha.latest()
     target = Target(runtime, runtime.commit)
     if not mirrored(runtime):
+        # Only a manual, non-publishing run may exercise an earlier mirror.
+        if force:
+            for run in previous:
+                candidate = alpha.artifact_for(run)
+                if candidate and mirrored(candidate):
+                    print(f"{runtime.tag}: mirror pending, testing {candidate.tag} without publishing")
+                    return Target(candidate, candidate.commit).encode()
         print(f"{target.tag}: official mirror not ready, waiting for a later sync")
     elif not force and present(target):
         print(f"{target.tag}: verified release already exists")

@@ -8,7 +8,7 @@
 
 - [调度工作流](../.github/workflows/coreml.yml)在本仓库的 Alpha 定时同步成功后检查最新目标。没有新版本时只核对元数据和清单，不启动模型预检或 Mac 构建。手动运行的通用镜像任务不会触发此流程。
 - 相关代码推送到 `ci/coreml-arm64` 只验证缺少的 Alpha。合入 `main` 时可发布缺少的 Alpha。任何路径都不会替换已公开文件。
-- 在 [Actions](https://github.com/keleus/maa-core-delta/actions/workflows/coreml.yml) 选择 **Run workflow** 可重验当前 Alpha，包括已公开的版本。默认只验证，临时产物保留 3 天。在 `main` 勾选 `publish` 时只发布缺少的版本。
+- 在 [Actions](https://github.com/keleus/maa-core-delta/actions/workflows/coreml.yml) 选择 **Run workflow** 可重验当前 Alpha，包括已公开的版本。默认只验证，临时产物保留 3 天。若最新镜像仍在同步，手动验证会从最近五次成功的上游构建中选择最近一个已核验的镜像。自动任务与正式发布仍只跟随最新 Alpha。在 `main` 勾选 `publish` 时只发布缺少的版本。
 - 使用 Python 3.11+ 和已登录的 GitHub CLI 可以在本地查看候选。下列命令都不会上传文件。
 
 ```sh

@@ -69,6 +69,15 @@ class Planning(unittest.TestCase):
             present.return_value = False
             self.assertEqual(targets.plan(), ALPHA.encode())
 
+    def test_only_manual_verification_can_fall_back_to_an_older_mirror(self):
+        older = alpha.Alpha("alpha-26-55", 200, HASH, 55, 71, SHA)
+        with patch.object(alpha, "latest", return_value=(ALPHA.runtime, ["expired", "older"])), \
+                patch.object(alpha, "artifact_for", side_effect=[None, older]) as artifact, \
+                patch.object(targets, "mirrored", side_effect=lambda runtime: runtime == older):
+            self.assertIsNone(targets.plan())
+            artifact.assert_not_called()
+            self.assertEqual(targets.plan(force=True), Target(older, SHA).encode())
+
     def test_alpha_mirror_digest(self):
         r = ALPHA.runtime
         note = {"name": "manifest.json", "size": 185, "state": "uploaded", "id": 4}
