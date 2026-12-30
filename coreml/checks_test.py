@@ -16,7 +16,6 @@ from .targets import Target
 
 SHA = "a" * 40
 HASH = "sha256:" + "b" * 64
-STABLE = Target(publish.Runtime("v6.23.5", 100, HASH), SHA)
 ALPHA = Target(alpha.Alpha("alpha-27-56", 200, HASH, 56, 72, SHA), SHA)
 ENV = {"GITHUB_REPOSITORY": publish.REPO, "GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": "workflow_run",
        "COREML_PUBLISH": "true", "GITHUB_SHA": SHA, "GITHUB_RUN_ID": "45"}
@@ -24,30 +23,50 @@ ENV = {"GITHUB_REPOSITORY": publish.REPO, "GITHUB_REF": "refs/heads/main", "GITH
 
 class Planning(unittest.TestCase):
     def test_isolated_names(self):
-        for t in (STABLE, ALPHA):
-            self.assertEqual(Target.decode(t.encode()), t)
-            self.assertTrue(t.beta)
-            self.assertTrue(t.tag.startswith("coreml-r"))
-            self.assertNotEqual(t.name, t.runtime.name)
-            self.assertIsNone(publish.TAG.fullmatch(t.tag))
-        self.assertEqual(STABLE.version("v6.23.5"), "v6.23.5+mygo.coreml.1")
+        self.assertEqual(Target.decode(ALPHA.encode()), ALPHA)
+        self.assertTrue(ALPHA.beta)
+        self.assertTrue(ALPHA.tag.startswith("coreml-r"))
+        self.assertNotEqual(ALPHA.name, ALPHA.runtime.name)
+        self.assertIsNone(publish.TAG.fullmatch(ALPHA.tag))
+        self.assertEqual(ALPHA.version("v1.0.0-1-gaaaaaaa"), "v1.0.0-1-gaaaaaaa+mygo.coreml.1")
         with self.assertRaises(ValueError):
             ALPHA.version("v1.0.0-1-g1234567")
 
+    def test_no_other_channel_can_enter_release_workflow(self):
+        for tag in ("v6.23.5", "v6.24.0-beta.1", "v6.24.0-rc.1"):
+            with self.assertRaises(ValueError):
+                Target(publish.Runtime(tag, 100, HASH), SHA)
+            historical = dict(upstream=dict(tag=tag, size=100, digest=HASH), commit=SHA,
+                              release=f"coreml-r1-{tag}")
+            with self.assertRaises(ValueError):
+                Target.decode(historical)
+        with patch.dict(os.environ, {**ENV, "GITHUB_EVENT_NAME": "schedule"}, clear=True), \
+                patch("sys.argv", ["publish.py", "--publish"]), patch.object(publish, "api") as api, \
+                self.assertRaisesRegex(ValueError, "manual"):
+            publish.main()
+        api.assert_not_called()
+
     def test_untrusted_identity(self):
-        for data in [dict(STABLE.encode(), release="v6.23.5"), dict(STABLE.encode(), commit="main"),
+        for data in [dict(ALPHA.encode(), release="v6.23.5"), dict(ALPHA.encode(), commit="main"),
                      dict(ALPHA.encode(), upstream=dict(ALPHA.encode()["upstream"], artifact=42)),
-                     dict(STABLE.encode(), upstream={"tag": "v1.0.0/x", "size": 100, "digest": HASH})]:
+                     dict(ALPHA.encode(), upstream={"tag": "v1.0.0/x", "size": 100, "digest": HASH})]:
             with self.assertRaises(ValueError):
                 Target.decode(data)
 
-    @patch.object(targets, "select", return_value=[STABLE, ALPHA])
-    @patch.object(targets, "mirrored", side_effect=lambda r: r == ALPHA.runtime)
+    @patch.object(alpha, "latest", return_value=(ALPHA.runtime, []))
+    @patch.object(targets, "mirrored", return_value=False)
     @patch.object(targets, "present", return_value=True)
-    def test_wait_for_mirror_and_skip_published(self, present, mirrored, select):
-        self.assertEqual(list(targets.plan("all")), [])
-        present.assert_called_once_with(ALPHA)
-        self.assertEqual(list(targets.plan("all", force=True)), [ALPHA.encode()])
+    def test_wait_for_mirror_and_skip_published(self, present, mirrored, latest):
+        with patch.object(publish, "api", side_effect=AssertionError("unexpected release lookup")):
+            self.assertIsNone(targets.plan())
+            self.assertIsNone(targets.plan(force=True))
+            present.assert_not_called()
+            mirrored.return_value = True
+            self.assertIsNone(targets.plan())
+            present.assert_called_once_with(ALPHA)
+            self.assertEqual(targets.plan(force=True), ALPHA.encode())
+            present.return_value = False
+            self.assertEqual(targets.plan(), ALPHA.encode())
 
     def test_alpha_mirror_digest(self):
         r = ALPHA.runtime
@@ -61,22 +80,22 @@ class Planning(unittest.TestCase):
                 targets.mirrored(r)
 
     def test_existing_release_must_match_commit_and_attachment(self):
-        full = {"name": STABLE.name, "size": 123, "digest": HASH}
+        full = {"name": ALPHA.name, "size": 123, "digest": HASH}
         note = {"name": "manifest.json", "size": 512, "state": "uploaded", "id": 6, "digest": HASH}
         data = dict(prerelease=True, assets=[note, dict(full, state="uploaded")])
-        manifest = dict(target=STABLE.encode(), full=full)
+        manifest = dict(target=ALPHA.encode(), full=full)
         with patch.object(targets, "public_release", return_value=data), patch.object(publish, "api", return_value=manifest):
-            self.assertTrue(targets.present(STABLE))
+            self.assertTrue(targets.present(ALPHA))
             manifest["target"]["commit"] = "f" * 40
             with self.assertRaises(ValueError):
-                targets.present(STABLE)
+                targets.present(ALPHA)
 
     def test_only_authorized_main(self):
         self.assertTrue(release.authorized(ENV))
         for key, wrong in dict(GITHUB_REPOSITORY="other/repo", GITHUB_REF="refs/heads/ci/coreml-arm64",
                                GITHUB_EVENT_NAME="pull_request", COREML_PUBLISH="false").items():
             with patch.dict(os.environ, {**ENV, key: wrong}, clear=True), self.assertRaises(ValueError):
-                release.release(STABLE, Path("nonexistent"), True)
+                release.release(ALPHA, Path("nonexistent"), True)
 
     def test_changed_dependency_stops_before_patching(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -85,7 +104,7 @@ class Planning(unittest.TestCase):
             (root / "tools/maadeps-download.py").write_text('REPO = "MaaAssistantArknights/MaaDeps"\nVERSION = "new"')
             with patch.object(build, "output", side_effect=[SHA, f"160000 commit {build.UTILS}\tsrc/MaaUtils", ""]), \
                     self.assertRaisesRegex(ValueError, "dependencies"):
-                build.validate_source(root, STABLE)
+                build.validate_source(root, ALPHA)
 
 
 class Integrity(unittest.TestCase):
@@ -136,23 +155,24 @@ class Integrity(unittest.TestCase):
 
     @patch.dict(os.environ, ENV, clear=True)
     def test_manifest_binds_artifact_and_replay(self):
-        zip_path = self.tmp / STABLE.name
+        zip_path = self.tmp / ALPHA.name
         zip_path.write_bytes(b"payload")
         note = self.tmp / "manifest.json"
         meta = dict(format=1, kind="macos-arm64-coreml", dependencies=build.PINS,
-                    target=STABLE.encode(), core=STABLE.version(STABLE.runtime.tag), official_version=STABLE.runtime.tag,
-                    builder=build.builder(), full=dict(name=STABLE.name, size=7, digest=delta.sha256(zip_path)),
+                    target=ALPHA.encode(), core=ALPHA.version("v1.0.0-1-gaaaaaaa"), official_version="v1.0.0-1-gaaaaaaa",
+                    builder=build.builder(), full=dict(name=ALPHA.name, size=7, digest=delta.sha256(zip_path)),
                     checks={m: dict(hits=h, failures=f, reviews=[0]*3) for m, (h, f) in check.COUNTS.items()})
         note.write_text(json.dumps(meta))
-        self.assertEqual(release.verify_manifest(self.tmp, STABLE), meta)
-        for change in [dict(builder={"commit": SHA, "run": 46}), dict(checks={}), dict(target=ALPHA.encode())]:
+        self.assertEqual(release.verify_manifest(self.tmp, ALPHA), meta)
+        for change in [dict(builder={"commit": SHA, "run": 46}), dict(checks={}),
+                       dict(target=dict(ALPHA.encode(), commit="f" * 40))]:
             note.write_text(json.dumps({**meta, **change}))
             with self.assertRaises(ValueError):
-                release.verify_manifest(self.tmp, STABLE)
+                release.verify_manifest(self.tmp, ALPHA)
         note.write_text(json.dumps(meta))
         zip_path.write_bytes(b"changed")
         with self.assertRaises(ValueError):
-            release.verify_manifest(self.tmp, STABLE)
+            release.verify_manifest(self.tmp, ALPHA)
 
     def test_closed_backend_cannot_pass_native(self):
         fake = dict(version="v", hits=[0]*3, failures=[0]*3)

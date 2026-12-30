@@ -230,8 +230,8 @@ def main():
     parser.add_argument("--publish", action="store_true", help="upload from this repository's main workflow")
     args = parser.parse_args()
     if args.publish and (os.getenv("GITHUB_REPOSITORY") != REPO or os.getenv("GITHUB_REF") != "refs/heads/main"
-                         or os.getenv("GITHUB_EVENT_NAME") not in {"schedule", "workflow_dispatch"}):
-        raise ValueError("only the main branch release workflow may publish")
+                         or os.getenv("GITHUB_EVENT_NAME") != "workflow_dispatch"):
+        raise ValueError("stable and beta publication requires a manual main branch workflow")
     stable = Runtime.parse(api(f"repos/{UPSTREAM}/releases/latest"))
     recent = api(f"repos/{UPSTREAM}/releases?per_page=30")
     history = [runtime for r in recent if (runtime := Runtime.parse(r))]

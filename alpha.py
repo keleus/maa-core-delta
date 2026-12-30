@@ -105,11 +105,17 @@ def publish_alpha(target, bases, existing, folder, upload):
     finish(target, existing, manifest, files, notes, folder, upload)
 
 
-def sync(upload):
+def latest():
+    """Use the same trusted run for the universal delta and Apple Silicon builds."""
     endpoint = f"repos/{UPSTREAM}/actions/workflows/ci.yml/runs?branch={BRANCH}&event=push&status=success&per_page=5"
     runs = sorted(filter(trusted, api(endpoint)["workflow_runs"]), key=lambda r: r["run_number"], reverse=True)
     if not runs or not (target := artifact_for(runs[0])):
         raise ValueError("no macOS artifact on the latest official build")
+    return target, [run for run in runs[1:] if run["run_number"] < runs[0]["run_number"]]
+
+
+def sync(upload):
+    target, previous = latest()
     existing = get_release(target.tag)
     if existing and not existing["draft"]:
         if not existing["prerelease"] or not any(a["name"] == "manifest.json" and a["state"] == "uploaded"
@@ -118,8 +124,8 @@ def sync(upload):
         print(f"{target.tag} already published. No archive downloads.")
         return
     bases = []
-    for run in runs[1:]:
-        if run["run_number"] < runs[0]["run_number"] and (base := artifact_for(run)):
+    for run in previous:
+        if base := artifact_for(run):
             bases.append(base)
             if len(bases) == 2:
                 break

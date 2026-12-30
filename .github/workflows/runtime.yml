@@ -1,12 +1,10 @@
-name: MaaCore macOS runtimes
+name: MaaCore macOS runtimes (manual only)
 
 on:
-  schedule:
-    - cron: '17 */3 * * *'
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish verified full ZIPs and deltas
+        description: Manually publish stable and beta universal ZIPs and deltas
         type: boolean
         default: false
 
@@ -18,7 +16,7 @@ concurrency:
 
 jobs:
   release:
-    if: github.repository == 'keleus/maa-core-delta' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'keleus/maa-core-delta' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -32,7 +30,7 @@ jobs:
       - name: Check official releases, build and verify new versions
         env:
           GH_TOKEN: ${{ github.token }}
-          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           if [[ "$PUBLISH" == true ]]; then
             python3 -Bu publish.py --publish

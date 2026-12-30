@@ -1,4 +1,4 @@
-"""Resolve only verified upstream builds that already have an official mirror."""
+"""Only the latest verified, mirrored dev-v2 Alpha can enter the Mac workflow."""
 import dataclasses
 import json
 import os
@@ -19,7 +19,7 @@ ALPHA = re.compile(r"alpha-([1-9][0-9]*)-([1-9][0-9]*)")
 
 @dataclasses.dataclass(frozen=True)
 class Target:
-    runtime: publish.Runtime
+    runtime: alpha.Alpha
     commit: str
 
     def __post_init__(self):
@@ -27,13 +27,10 @@ class Target:
         if (not SHA.fullmatch(self.commit) or not DIGEST.fullmatch(r.digest)
                 or type(r.size) is not int or not 0 < r.size < 1 << 30):
             raise ValueError("invalid upstream identity")
-        if isinstance(r, alpha.Alpha):
-            match = ALPHA.fullmatch(r.tag)
-            if (not match or self.commit != r.commit or int(match[2]) != r.artifact
-                    or type(r.artifact) is not int or type(r.run) is not int or r.run <= 0):
-                raise ValueError("incorrect Alpha identity")
-        else:
-            publish.version(r.tag)
+        match = ALPHA.fullmatch(r.tag)
+        if (not isinstance(r, alpha.Alpha) or not match or self.commit != r.commit or int(match[2]) != r.artifact
+                or type(r.artifact) is not int or type(r.run) is not int or r.run <= 0):
+            raise ValueError("incorrect Alpha identity")
 
     @property
     def tag(self):
@@ -45,7 +42,7 @@ class Target:
 
     @property
     def beta(self):
-        # Even a stable upstream version is a separate, opt-in prerelease.
+        # Keep publish.finish from changing the historical latest release.
         return True
 
     def encode(self):
@@ -54,19 +51,17 @@ class Target:
     @classmethod
     def decode(cls, data):
         source = data["upstream"]
-        kind = alpha.Alpha if ALPHA.fullmatch(source["tag"]) else publish.Runtime
-        target = cls(kind(**source), data["commit"])
+        if not ALPHA.fullmatch(source["tag"]):
+            raise ValueError("only Alpha runtimes are supported")
+        target = cls(alpha.Alpha(**source), data["commit"])
         if data != target.encode():
             raise ValueError("unexpected release identity")
         return target
 
     def version(self, base):
-        if isinstance(self.runtime, alpha.Alpha):
-            match = alpha.RUNTIME.fullmatch(f"MAA-{base}-macos-runtime-universal.zip")
-            if not match or match[2] and not self.commit.startswith(match[2]):
-                raise ValueError("core version does not match the Alpha commit")
-        elif base != self.runtime.tag:
-            raise ValueError("core version does not match the upstream tag")
+        match = alpha.RUNTIME.fullmatch(f"MAA-{base}-macos-runtime-universal.zip")
+        if not match or match[2] and not self.commit.startswith(match[2]):
+            raise ValueError("core version does not match the Alpha commit")
         return f"{base}+mygo.coreml.{REVISION}"
 
 
@@ -89,18 +84,16 @@ def public_release(tag):
 
 def mirrored(r):
     item = public_release(r.tag)
-    if isinstance(r, alpha.Alpha):
-        if item is None:
-            return False
-        note, = (a for a in item["assets"] if a["name"] == "manifest.json")
-        if not item["prerelease"] or note["state"] != "uploaded" or not 0 < note["size"] < 256 * 1024:
-            raise ValueError("unverified Alpha mirror")
-        meta = publish.api(f"repos/{REPO}/releases/assets/{int(note['id'])}", "-H", "Accept: application/octet-stream")
-        if (meta["tag"] != r.tag or meta["upstream"] != r.url
-                or meta["full"] != dict(name=r.name, size=r.size, digest=r.digest)):
-            raise ValueError("Alpha mirror identity changed")
-        return True
-    return publish.complete(r, item)
+    if item is None:
+        return False
+    note, = (a for a in item["assets"] if a["name"] == "manifest.json")
+    if not item["prerelease"] or note["state"] != "uploaded" or not 0 < note["size"] < 256 * 1024:
+        raise ValueError("unverified Alpha mirror")
+    meta = publish.api(f"repos/{REPO}/releases/assets/{int(note['id'])}", "-H", "Accept: application/octet-stream")
+    if (meta["tag"] != r.tag or meta["upstream"] != r.url
+            or meta["full"] != dict(name=r.name, size=r.size, digest=r.digest)):
+        raise ValueError("Alpha mirror identity changed")
+    return True
 
 
 def present(target):
@@ -122,42 +115,25 @@ def present(target):
     return True
 
 
-def select(channel):
-    if channel not in {"all", "runtime", "stable", "beta", "alpha"}:
-        raise ValueError("unsupported channel")
-    if channel != "alpha":
-        stable = publish.Runtime.parse(publish.api(f"repos/{UPSTREAM}/releases/latest"))
-        releases = publish.api(f"repos/{UPSTREAM}/releases?per_page=30")
-        recent = [r for item in releases if (r := publish.Runtime.parse(item))]
-        for r, _ in publish.plan(stable, recent):
-            if channel in {"all", "runtime", "beta" if r.beta else "stable"}:
-                sha = publish.api(f"repos/{UPSTREAM}/commits/{r.tag}")["sha"]
-                yield Target(r, sha)
-    if channel in {"all", "alpha"}:
-        url = f"repos/{UPSTREAM}/actions/workflows/ci.yml/runs?branch={alpha.BRANCH}&event=push&status=success&per_page=5"
-        runs = filter(alpha.trusted, publish.api(url)["workflow_runs"])
-        run = max(runs, key=lambda r: r["run_number"], default=None)
-        if not run or not (r := alpha.artifact_for(run)):
-            raise ValueError("no verified upstream Alpha artifact")
-        yield Target(r, r.commit)
-
-
-def plan(channel, force=False):
-    for target in select(channel):
-        if not mirrored(target.runtime):
-            print(f"{target.tag}: official mirror not ready, waiting for a later sync")
-        elif not force and present(target):
-            print(f"{target.tag}: verified release already exists")
-        else:
-            yield target.encode()
+def plan(force=False):
+    runtime, _ = alpha.latest()
+    target = Target(runtime, runtime.commit)
+    if not mirrored(runtime):
+        print(f"{target.tag}: official mirror not ready, waiting for a later sync")
+    elif not force and present(target):
+        print(f"{target.tag}: verified release already exists")
+    else:
+        return target.encode()
+    return None
 
 
 if __name__ == "__main__":
-    channel = os.environ.get("COREML_CHANNEL", "all")
-    rows = list(plan(channel, os.environ.get("COREML_VERIFY_EXISTING") == "true"))
-    matrix = json.dumps({"include": rows}, separators=(",", ":"))
-    print(matrix)
+    if os.environ.get("COREML_CHANNEL", "alpha") != "alpha":
+        raise ValueError("only Alpha runtimes are supported")
+    target = plan(os.environ.get("COREML_VERIFY_EXISTING") == "true")
+    payload = json.dumps(target, separators=(",", ":"))
+    print(payload)
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a") as f:
-            print("matrix=" + matrix, file=f)
-            print("needed=" + str(bool(rows)).lower(), file=f)
+            print("target=" + payload, file=f)
+            print("needed=" + str(target is not None).lower(), file=f)

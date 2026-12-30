@@ -20,7 +20,43 @@ env:
   COREML_TARGET: ${{ inputs.target }}
 
 jobs:
+  preflight:
+    name: Validate Alpha source, patches and ONNX on Ubuntu
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      weights: ${{ steps.check.outputs.weights }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: MaaAssistantArknights/MaaAssistantArknights
+          ref: ${{ fromJSON(inputs.target).commit }}
+          persist-credentials: false
+          path: upstream
+          sparse-checkout: |
+            src/MaaCore/Config
+            src/MaaCore/Vision/Battle
+            tools
+            resource/onnx
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Install pinned Linux tools and test model changes
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r coreml/requirements-linux.txt
+          python -B -m unittest -bv coreml.preflight_test
+      - name: Check patch applicability, transform ONNX graphs and run CPU probes
+        id: check
+        run: python -Bu -m coreml.preflight
+
   build:
+    needs: preflight
     name: Build and replay ${{ fromJSON(inputs.target).release }}
     runs-on: macos-26
     timeout-minutes: 50
@@ -53,6 +89,8 @@ jobs:
           python -m pip install --only-binary=:all: --require-hashes -r coreml/requirements.txt
       - name: Verify source pins and official runtime
         id: prepare
+        env:
+          COREML_WEIGHTS: ${{ needs.preflight.outputs.weights }}
         run: python -Bu -m coreml.build prepare
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

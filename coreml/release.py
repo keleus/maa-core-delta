@@ -106,14 +106,9 @@ def verify_manifest(folder, target):
 
 def confirm_source(target):
     r = target.runtime
-    if isinstance(r, alpha.Alpha):
-        run = publish.api(f"repos/{UPSTREAM}/actions/runs/{r.run}")
-        if alpha.artifact_for(run) != r:
-            raise ValueError("official Alpha artifact changed")
-    else:
-        item = publish.api(f"repos/{UPSTREAM}/releases/tags/{r.tag}")
-        if publish.Runtime.parse(item) != r or publish.api(f"repos/{UPSTREAM}/commits/{r.tag}")["sha"] != target.commit:
-            raise ValueError("official release changed")
+    run = publish.api(f"repos/{UPSTREAM}/actions/runs/{r.run}")
+    if alpha.artifact_for(run) != r:
+        raise ValueError("official Alpha artifact changed")
     if not targets.mirrored(r):
         raise ValueError("official mirror unavailable")
 

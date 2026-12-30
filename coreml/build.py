@@ -11,7 +11,6 @@ import tempfile
 import unicodedata
 from zipfile import ZipFile, ZIP_DEFLATED
 
-import alpha
 import delta
 from . import check, models
 from .models import HERE, digest
@@ -61,23 +60,26 @@ def prepare_source(source, work):
     subprocess.run(["tar", "-xf", work / "utils.tar.gz", "--strip-components=1", "-C", utils], check=True)
     deps.mkdir(exist_ok=True)
     subprocess.run(["tar", "-xf", work / "deps.tar.xz", "-C", deps], check=True)
+    patch_core(source)
+
+
+def patch_core(source, *, dry_run=False):
     core = source / "src/MaaCore"
-    modern = "check_device_ready" in (core / "Config/OnnxSessions.h").read_text()
-    for patch in ["common", "battle" if modern else "battle-legacy"]:
-        subprocess.run(["/usr/bin/patch", "-d", core, "-p1", "-F", "0", "-i", HERE / (patch + ".patch")],
+    flags = ["--dry-run"] if dry_run else []
+    for patch in ("common", "battle"):
+        subprocess.run(["/usr/bin/patch", *flags, "-f", "-d", core, "-p1", "-F", "0", "-i", HERE / (patch + ".patch")],
                        check=True, stdin=subprocess.DEVNULL)
     for native in (HERE / "native").iterdir():
         if native.suffix in {".mm", ".cpp", ".h"}:
             if (core / native.name).exists():
                 raise ValueError("upstream native source name collision")
-            shutil.copyfile(native, core / native.name)
+            if not dry_run:
+                shutil.copyfile(native, core / native.name)
 
 
 def official(target, folder):
-    if isinstance(target.runtime, alpha.Alpha):
-        _, archive, _, base = target.runtime.unpack(folder)
-        return archive, base
-    return target.runtime.download(folder), target.runtime.tag
+    _, archive, _, base = target.runtime.unpack(folder)
+    return archive, base
 
 
 def extract(archive, folder):
@@ -95,12 +97,19 @@ def extract(archive, folder):
                 shutil.copyfileobj(src, dst)
 
 
-def prepare(target, source, work):
+def verify_preflight(runtime, expected):
+    actual = {name: digest(path) for name, path in models.weights(runtime).items()}
+    if actual != expected:
+        raise ValueError("official ONNX weights differ from the preflighted upstream commit")
+
+
+def prepare(target, source, work, expected):
     validate_source(source, target)
     work.mkdir(exist_ok=True)
     archive, base = official(target, work)
     runtime = work / target.version(base)
     extract(archive, runtime)
+    verify_preflight(runtime, expected)
     (work / "base.txt").write_text(base)
     keys = models.cache_ids(runtime)
     if dest := os.environ.get("GITHUB_OUTPUT"):
@@ -132,11 +141,6 @@ def check_libraries(runtime):
             raise ValueError(f"nonportable RPATH in {name}")
         for line in output("otool", "-L", lib).splitlines()[1:]:
             linked = line.strip().split(" (compatibility")[0]
-            # v6.23.5 ships this optional, dynamically loaded MaaFramework
-            # plugin without its external host. Keep its original arm64 slice.
-            if (runtime.name.startswith("v6.23.5+") and name == "libMaaAdbControlUnit.dylib"
-                    and linked == "@rpath/libMaaControlUnit.dylib"):
-                continue
             if not linked.startswith(("/System/Library/", "/usr/lib/")) and not (
                     linked.startswith("@rpath/") and linked.removeprefix("@rpath/") in files):
                 raise ValueError(f"unexpected dependency in {name}: {linked}")
@@ -232,6 +236,6 @@ if __name__ == "__main__":
     target = Target.decode(json.loads(os.environ["COREML_TARGET"]))
     source, work, cache, dist = [Path(p).resolve() for p in ("upstream", "work", "cache", "dist")]
     if args.phase == "prepare":
-        prepare(target, source, work)
+        prepare(target, source, work, json.loads(os.environ["COREML_WEIGHTS"]))
     else:
         build(target, source, work, cache, dist)
