@@ -1,0 +1,91 @@
+--- a/Vision/Battle/BattlefieldClassifier.cpp
++++ b/Vision/Battle/BattlefieldClassifier.cpp
+@@ -1,2 +1,3 @@
++#include "MacModels.h"
+ #include "BattlefieldClassifier.h"
+
+@@ -80,5 +81,4 @@
+     constexpr int64_t batch_size = 1;
+
+-    auto& session = OnnxSessions::get_instance().get("skill_ready_cls");
+
+     std::array<int64_t, 4> input_shape { batch_size, cropped_image.channels(), cropped_image.rows, cropped_image.cols };
+@@ -105,5 +105,8 @@
+
+     Ort::RunOptions run_options;
+-    session.Run(run_options, input_names, &input_tensor, 1, output_names, &output_tensor, 1);
++    if (!mygo::predict(mygo::Skill, input, raw_results)) {
++        auto& session = OnnxSessions::get_instance().get("skill_ready_cls");
++        session.Run(run_options, input_names, &input_tensor, 1, output_names, &output_tensor, 1);
++    }
+     Log.info(__FUNCTION__, "raw results:", raw_results);
+
+@@ -249,5 +252,4 @@
+         output_shape.size());
+
+-    auto& session = OnnxSessions::get_instance().get("deploy_direction_cls");
+     // 这俩是 hardcode 在模型里的
+     constexpr const char* input_names[] = { "input" };   // session.GetInputName()
+@@ -255,5 +257,8 @@
+
+     Ort::RunOptions run_options;
+-    session.Run(run_options, input_names, &input_tensor, 1, output_names, &output_tensor, 1);
++    if (!mygo::predict(mygo::Direction, input, raw_results)) {
++        auto& session = OnnxSessions::get_instance().get("deploy_direction_cls");
++        session.Run(run_options, input_names, &input_tensor, 1, output_names, &output_tensor, 1);
++    }
+     Log.info(__FUNCTION__, "raw result:", raw_results);
+
+--- a/Vision/Battle/BattlefieldDetector.cpp
++++ b/Vision/Battle/BattlefieldDetector.cpp
+@@ -1,2 +1,3 @@
++#include "MacBars.h"
+ #include "BattlefieldDetector.h"
+
+@@ -53,20 +54,32 @@
+         input_shape.size());
+
+-    auto& session = OnnxSessions::get_instance().get("operators_det");
++    std::vector<float> native;
++    std::vector<Ort::Value> output_tensors;
++    if (mygo::enabled(mygo::Bars)) {
++        native.resize(5 * 8400);
++    }
++    if (!native.empty() && mygo::predict(mygo::Bars, input, native) && mygo::acceptBars(native, x_scale, y_scale)) {
++        constexpr std::array<int64_t, 3> shape { 1, 5, 8400 };
++        output_tensors.emplace_back(Ort::Value::CreateTensor<float>(
++            memory_info, native.data(), native.size(), shape.data(), shape.size()));
++    }
++    else {
++        auto& session = OnnxSessions::get_instance().get("operators_det");
+
+-    Ort::AllocatorWithDefaultOptions allocator;
+-    std::string input_name = session.GetInputNameAllocated(0, allocator).get();
+-    std::string output_name = session.GetOutputNameAllocated(0, allocator).get();
+-    std::vector input_names = { input_name.c_str() };
+-    std::vector output_names = { output_name.c_str() };
++        Ort::AllocatorWithDefaultOptions allocator;
++        std::string input_name = session.GetInputNameAllocated(0, allocator).get();
++        std::string output_name = session.GetOutputNameAllocated(0, allocator).get();
++        std::vector input_names = { input_name.c_str() };
++        std::vector output_names = { output_name.c_str() };
+
+-    Ort::RunOptions run_options;
+-    auto output_tensors = session.Run(
+-        run_options,
+-        input_names.data(),
+-        &input_tensor,
+-        input_names.size(),
+-        output_names.data(),
+-        output_names.size());
++        Ort::RunOptions run_options;
++        output_tensors = session.Run(
++            run_options,
++            input_names.data(),
++            &input_tensor,
++            input_names.size(),
++            output_names.data(),
++            output_names.size());
++    }
+
+     const float* raw_output = output_tensors[0].GetTensorData<float>();

@@ -1,0 +1,75 @@
+name: MaaCore Apple Silicon
+
+on:
+  workflow_run:
+    workflows: [MaaCore macOS runtimes, MaaCore macOS Alpha deltas]
+    types: [completed]
+    branches: [main]
+  push:
+    branches: [main, ci/coreml-arm64]
+    paths:
+      - coreml/**
+      - scripts/test_support.py
+      - .github/workflows/coreml*.yml
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Upstream channel to check
+        type: choice
+        options: [all, stable, beta, alpha]
+        default: all
+      publish:
+        description: Publish new Apple Silicon prereleases on main
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: coreml-plan-${{ github.ref }}-${{ github.event.workflow_run.name || github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.repository == 'keleus/maa-core-delta' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 8
+    outputs:
+      needed: ${{ steps.targets.outputs.needed }}
+      matrix: ${{ steps.targets.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check planning, artifact safety and release policy
+        run: python3 -B -m unittest -bv coreml.checks_test
+      - name: Select verified, mirrored versions
+        id: targets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COREML_CHANNEL: >-
+            ${{ github.event_name == 'workflow_run' &&
+                (github.event.workflow_run.name == 'MaaCore macOS Alpha deltas' && 'alpha' || 'runtime') ||
+                inputs.channel || 'all' }}
+          COREML_VERIFY_EXISTING: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
+        run: python3 -Bu -m coreml.targets
+
+  runtime:
+    needs: plan
+    if: needs.plan.outputs.needed == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    permissions:
+      contents: write # upper bound, restricted to the final job in the called workflow
+    uses: ./.github/workflows/coreml-build.yml
+    with:
+      target: ${{ toJSON(matrix) }}
+      publish: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}

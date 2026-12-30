@@ -1,0 +1,6 @@
+numpy==2.2.6
+opencv-python-headless==4.12.0.88
+onnx==1.24.0
+onnxruntime==1.29.0
+cmake==3.31.10
+ninja==1.13.2

@@ -1,0 +1,8 @@
+[
+  {"name": "skill-y", "url": "https://user-images.githubusercontent.com/18511905/223741336-47fce2de-1d09-4b9c-a09e-16c805686d63.png", "sha256": "b642719d6e75b52e5b765182138744b9c40cbf701e4e98cf5823a1f754ecba05", "skill": [[640, 360, true]]},
+  {"name": "skill-effect", "url": "https://user-images.githubusercontent.com/18511905/223743166-cc6143c4-3c02-4495-b0da-6f1dcd724393.png", "sha256": "192d9e902a8300a8e09b2ecaf1ac2447ee71910fb7164adadedddc457fabde3d", "skill": [[640, 360, null]]},
+  {"name": "skill-n", "url": "https://user-images.githubusercontent.com/18511905/223743312-2cb43115-d3a3-4e69-97c9-74e75ef0baab.png", "sha256": "6546d7d59716acddbc8968f24c2bca6ca99e4f7034ae5de2ab673f045950a459", "skill": [[640, 360, false]]},
+  {"name": "maa-battle", "url": "https://user-images.githubusercontent.com/18511905/229085758-a32f6379-0eb5-421d-baee-700d327d2f17.png", "sha256": "1ae8ccc76fa42206c49aa5c239be36769dd91b5b38f1d69fd005091ed4b2b0ba", "bars": [[905, 367], [1000, 508], [1030, 589]], "ocr": ["2/47"]},
+  {"name": "dir-down", "url": "https://user-images.githubusercontent.com/18511905/229086254-2869d975-a89a-47a8-991c-d69d07fa416f.png", "sha256": "d733cc3ac53f7fbbc8b958de0c1cf437c1455fc875f935677f4e748434f4e611", "direction": [[640, 360, 1]]},
+  {"name": "dir-left", "url": "https://user-images.githubusercontent.com/18511905/229086346-3eb296b8-4a52-42e0-ace2-bbfc94d812c8.png", "sha256": "84af8b3f7adac9595de6edcc035f2e0ec24de94396a1931dc442104945e91b47", "direction": [[640, 360, 2]]}
+]
