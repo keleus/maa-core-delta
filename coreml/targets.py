@@ -9,7 +9,7 @@ import subprocess
 import alpha
 import publish
 
-REVISION = 2
+REVISION = 3
 UPSTREAM = publish.UPSTREAM
 REPO = publish.REPO
 SHA = re.compile("[0-9a-f]{40}")

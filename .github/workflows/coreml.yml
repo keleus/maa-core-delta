@@ -6,7 +6,7 @@ on:
     types: [completed]
     branches: [main]
   push:
-    branches: [main, ci/coreml-arm64]
+    branches: [main, ci/coreml-arm64, ci/coreml-r3]
     paths:
       - coreml/**
       - alpha.py
@@ -50,12 +50,12 @@ jobs:
           persist-credentials: false
       - name: Check planning, artifact safety and release policy
         run: python3 -B -m unittest -bv test_alpha test_delta coreml.checks_test
-      - name: Select the latest verified Alpha with a published delta manifest
+      - name: Select the latest verified Alpha for the standalone adapter
         id: targets
         env:
           GH_TOKEN: ${{ github.token }}
           COREML_VERIFY_EXISTING: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
-        run: python3 -Bu -m coreml.targets
+        run: python3 -Bu -m coreml.r3.plan
 
   runtime:
     needs: plan

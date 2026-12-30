@@ -29,7 +29,7 @@ class Planning(unittest.TestCase):
         self.assertTrue(ALPHA.tag.startswith("coreml-r"))
         self.assertNotEqual(ALPHA.name, ALPHA.runtime.name)
         self.assertIsNone(publish.TAG.fullmatch(ALPHA.tag))
-        self.assertEqual(ALPHA.version("v1.0.0-1-gaaaaaaa"), "v1.0.0-1-gaaaaaaa+mygo.coreml.2")
+        self.assertEqual(ALPHA.version("v1.0.0-1-gaaaaaaa"), "v1.0.0-1-gaaaaaaa+mygo.coreml.3")
         with self.assertRaises(ValueError):
             ALPHA.version("v1.0.0-1-g1234567")
 
@@ -315,8 +315,8 @@ class Integrity(unittest.TestCase):
                 fingerprint()
 
     def test_follow_only_the_original_native_release(self):
-        previous = "coreml-r2-alpha-26-55"
-        origin = "coreml-r2-alpha-25-54"
+        previous = "coreml-r3-alpha-26-55"
+        origin = "coreml-r3-alpha-25-54"
         items = [dict(tag_name=previous, draft=False, published_at="2026-09-19")]
         meta = dict(target=dict(release=origin), replay_from=origin)
         with patch.object(publish, "api", return_value=items), patch.object(reuse, "published") as lookup:

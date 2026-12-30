@@ -1,4 +1,4 @@
-name: Build and verify one Apple Silicon runtime
+name: Build and verify the r3 Core ML adapter on Ubuntu
 
 on:
   workflow_call:
@@ -11,124 +11,95 @@ on:
         required: true
 
 permissions: {}
-
 concurrency:
   group: coreml-${{ github.ref }}-${{ fromJSON(inputs.target).release }}-${{ inputs.publish }}
   cancel-in-progress: false
 
 env:
   COREML_TARGET: ${{ inputs.target }}
+  PYTHONHASHSEED: '0'
 
 jobs:
-  preflight:
-    name: Validate Alpha and try a resource-only build on Ubuntu
+  build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 25
     permissions:
       contents: read
     outputs:
-      reused: ${{ steps.reuse.outputs.reused }}
       artifact: ${{ steps.pack.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: MaaAssistantArknights/MaaAssistantArknights
-          ref: ${{ fromJSON(inputs.target).commit }}
-          persist-credentials: false
-          path: upstream
-          sparse-checkout: |
-            src/MaaCore/Config
-            src/MaaCore/Utils
-            src/MaaCore/Vision/Battle
-            tools
-            resource/onnx
-            resource/PaddleOCR/det
-            resource/PaddleOCR/rec
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: '3.13'
-          architecture: x64
-      - name: Install pinned Linux tools and test model changes
-        run: |
+      - run: |
           python -m pip install --only-binary=:all: --require-hashes -r coreml/requirements-linux.txt
           python -B -m unittest -bv coreml.preflight_test
-      - name: Check patch applicability, transform ONNX graphs and run CPU probes
-        id: check
-        run: python -Bu -m coreml.preflight
-      - name: Install pinned ad-hoc signing tool
-        run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
-      - name: Check the last native release and repackage matching inputs
-        id: reuse
+      - name: Verify upstream, transform five ONNX graphs and cross-compile the arm64 adapter
         env:
           GH_TOKEN: ${{ github.token }}
-          COREML_WEIGHTS: ${{ steps.check.outputs.weights }}
-        run: python -Bu -m coreml.reuse
-      - name: Report skipped package when no compatible native release exists
-        if: steps.reuse.outputs.reused == 'false'
-        run: |
-          echo 'No matching native r2 release. Ubuntu preflight passed, packaging and publication skipped.' | tee -a "$GITHUB_STEP_SUMMARY"
+          PHASE: build
+        run: python -Bu -m coreml.r3.package
       - id: pack
-        if: steps.reuse.outputs.reused == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: ${{ fromJSON(inputs.target).release }}-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
-          retention-days: 3
+          retention-days: 7
 
   audit:
-    name: Verify candidate on Linux
-    needs: preflight
-    if: ${{ !inputs.publish && needs.preflight.outputs.reused == 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    needs: build
+    timeout-minutes: 25
     permissions:
       contents: read
+    outputs:
+      manifest: ${{ steps.verify.outputs.manifest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install pinned ad-hoc signing tool for reproducibility check
-        run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
-          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          python-version: '3.13'
+      - run: python -m pip install --only-binary=:all: --require-hashes -r coreml/requirements-linux.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
-      - name: Compare candidate against official archive
+      - id: verify
+        name: Rebuild independently and compare exact ZIP and manifest
         env:
           GH_TOKEN: ${{ github.token }}
-          COREML_REUSED: ${{ needs.preflight.outputs.reused }}
-        run: python3 -Bu -m coreml.release
+          PHASE: audit
+        run: |
+          python -Bu -m coreml.r3.package
+          echo "manifest=sha256:$(sha256sum dist/manifest.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   publish:
-    name: Verify and publish prerelease
-    needs: preflight
-    if: >-
-      inputs.publish && github.repository == 'keleus/maa-core-delta' &&
-      github.ref == 'refs/heads/main' && needs.preflight.outputs.reused == 'true'
+    needs: [build, audit]
+    if: inputs.publish && github.repository == 'keleus/maa-core-delta' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
     permissions:
       contents: write
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install pinned ad-hoc signing tool for reproducibility check
-        run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
-          artifact-ids: ${{ needs.preflight.outputs.artifact }}
+          artifact-ids: ${{ needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
-      - name: Verify original, publish by draft ID and check public SHA-256
+      - name: Publish the independently verified add-on
         env:
           GH_TOKEN: ${{ github.token }}
-          COREML_PUBLISH: ${{ inputs.publish }}
-          COREML_REUSED: ${{ needs.preflight.outputs.reused }}
-        run: python3 -Bu -m coreml.release --publish
+          COREML_PUBLISH: 'true'
+          AUDITED_MANIFEST: ${{ needs.audit.outputs.manifest }}
+        run: python3 -Bu -m coreml.r3.publish_addon
