@@ -33,7 +33,7 @@ jobs:
     if: >-
       github.repository == 'keleus/maa-core-delta' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.conclusion == 'success' &&
+       (contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion) &&
         github.event.workflow_run.event == 'schedule' &&
         github.event.workflow_run.path == '.github/workflows/alpha.yml' &&
         github.event.workflow_run.head_repository.full_name == github.repository))

@@ -7,17 +7,17 @@
 ## 如何下载
 
 - **Alpha 通用版**由客户端获取官方 Actions 附件。已有兼容版本时可以用 `alpha-<构建号>-<附件 ID>` 下的补丁还原官方 ZIP。请勿将补丁直接解压到运行目录。
-- **Apple Silicon 加速包**使用独立预发布标签 `coreml-r2-alpha-<构建号>-<附件 ID>`，内含 arm64 完整 ZIP 和清单。
+- **Apple Silicon 加速包**使用独立预发布标签 `coreml-r3-alpha-<构建号>-<附件 ID>`，内含 arm64 组件 ZIP 和清单，须与对应官方 Alpha 配合使用。
 - **历史稳定版、公测版**的通用 ZIP、直达补丁、加速包和清单保持原样。本站的 `releases/latest` 指向历史稳定版，不用于发现最新 Alpha 或上游稳定版。
 
 ## Apple Silicon 加速包
 
-这是独立的非官方 MaaCore 运行库，供明确选择它的 macOS 14+ arm64 客户端使用。版本以 `coreml-r2-` 开头，ZIP 以 `-macos-arm64.zip` 结尾。新的加速包均标为预发布。通用版更新器继续使用原有渠道。请勿把加速包当作官方完整包或增量补丁覆盖安装。
+这是配合官方 MaaCore 的非官方加速组件，供明确选择它的 macOS 14+ arm64 客户端使用。版本以 `coreml-r3-` 开头，ZIP 以 `-macos-arm64.zip` 结尾。新的加速包均标为预发布。通用版更新器继续使用原有渠道。请勿把加速包当作官方完整包或增量补丁覆盖安装。
 
-- 工作流只使用 Ubuntu 打包和签名。没有匹配的五模型原生包时跳过加速包，通用版不受影响。清单会标明原生回放来源。
+- 两台 Ubuntu 运行器独立交叉编译适配层并转换五个模型，逐字节比较结果。客户端保留官方核心，首次安装时在 Mac 上编译并验证五个图。
 - 技能就绪、部署方向和干员血条使用 Core ML。计算单元由系统调度，首次加载有额外成本。适配尺寸的文字检测和识别使用 FP32 Core ML。保留原字典和后处理。用户无需安装 Python、Git 或 Xcode。
 - 保留原始 ONNX。模型缺失、加载失败、资源层替换权重时，受影响的模型回退到 MaaCore 原有推理路径。运行前设置 `MAA_MYGO_DISABLE_COREML=1` 可全局关闭。还原通用版请切回同渠道原始运行库，保留其完整资源。
-- 这是 ad-hoc 签名的开发构建，未经 Developer ID 签名和公证。独立清单记录原始附件、源码提交、包摘要、模型指纹及验证结果。校验时请使用对应加速版 Release 上 ZIP 的 SHA-256。
+- 这是 ad-hoc 签名的开发构建，未经 Developer ID 签名和公证。独立清单记录原始附件、源码提交、包摘要、模型指纹及逐文件摘要。校验时请使用对应加速版 Release 上 ZIP 的 SHA-256。
 
 [自动构建记录](https://github.com/keleus/maa-core-delta/actions/workflows/coreml.yml) · [兼容性、验证及维护说明](coreml/README.md)
 

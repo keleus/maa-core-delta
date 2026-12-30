@@ -14,6 +14,7 @@ import delta
 import publish
 from . import baseline, build, check, compiler, models, release, reuse, targets
 from .targets import Target
+from .r3 import package, plan
 
 SHA = "a" * 40
 HASH = "sha256:" + "b" * 64
@@ -23,6 +24,30 @@ ENV = {"GITHUB_REPOSITORY": publish.REPO, "GITHUB_REF": "refs/heads/main", "GITH
 
 
 class Planning(unittest.TestCase):
+    @patch.object(alpha, "latest", return_value=(ALPHA.runtime, []))
+    @patch.object(plan, "present", return_value=False)
+    def test_adapter_does_not_need_an_alpha_mirror(self, present, latest):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(plan.plan(), ALPHA.encode())
+            present.return_value = True
+            self.assertIsNone(plan.plan())
+            os.environ["COREML_VERIFY_EXISTING"] = "true"
+            self.assertEqual(plan.plan(), ALPHA.encode())
+
+    def test_adapter_rebuild_rejects_changed_or_extra_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            original, rebuilt = Path(temp) / "artifact", Path(temp) / "rebuilt"
+            for folder in (original, rebuilt):
+                folder.mkdir()
+                for name in (ALPHA.name, "manifest.json"):
+                    (folder / name).write_bytes(b"expected")
+            package.verify(original, rebuilt)
+            for name in (ALPHA.name, "manifest.json", "extra"):
+                (original / name).write_bytes(b"changed")
+                with self.assertRaises(ValueError):
+                    package.verify(original, rebuilt)
+                (original / name).write_bytes(b"expected")
+
     def test_isolated_names(self):
         self.assertEqual(Target.decode(ALPHA.encode()), ALPHA)
         self.assertTrue(ALPHA.beta)
