@@ -6,9 +6,6 @@ on:
       target:
         type: string
         required: true
-      test_macos_15:
-        type: boolean
-        default: false
       publish:
         type: boolean
         required: true
@@ -30,7 +27,6 @@ jobs:
     permissions:
       contents: read
     outputs:
-      weights: ${{ steps.check.outputs.weights }}
       reused: ${{ steps.reuse.outputs.reused }}
       artifact: ${{ steps.pack.outputs.artifact-id }}
     steps:
@@ -70,9 +66,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COREML_WEIGHTS: ${{ steps.check.outputs.weights }}
         run: python -Bu -m coreml.reuse
-      - name: Explain deferred native refresh
-        if: steps.reuse.outputs.reused == 'false' && vars.COREML_UBUNTU_ONLY == 'true' && github.event_name != 'workflow_dispatch'
-        run: echo 'Native inputs changed or no baseline exists. Run MaaCore Apple Silicon manually to refresh it.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Report skipped package when no compatible native release exists
+        if: steps.reuse.outputs.reused == 'false'
+        run: |
+          echo 'No matching native r2 release. Ubuntu preflight passed, packaging and publication skipped.' | tee -a "$GITHUB_STEP_SUMMARY"
       - id: pack
         if: steps.reuse.outputs.reused == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -83,89 +80,10 @@ jobs:
           compression-level: 0
           retention-days: 3
 
-  build:
-    needs: preflight
-    if: >-
-      needs.preflight.outputs.reused == 'false' &&
-      (vars.COREML_UBUNTU_ONLY != 'true' || github.event_name == 'workflow_dispatch')
-    name: Build and replay ${{ fromJSON(inputs.target).release }}
-    runs-on: ${{ inputs.test_macos_15 && !inputs.publish && 'macos-15' || 'macos-26' }}
-    timeout-minutes: 50
-    permissions:
-      contents: read
-    outputs:
-      artifact: ${{ steps.pack.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: MaaAssistantArknights/MaaAssistantArknights
-          ref: ${{ fromJSON(inputs.target).commit }}
-          persist-credentials: false
-          path: upstream
-          sparse-checkout: |
-            src/MaaCore
-            include
-            3rdparty
-            tools
-            cmake
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-          architecture: arm64
-      - name: Install pinned build tools
-        run: |
-          python -m pip install --only-binary=:all: --require-hashes -r coreml/requirements.txt
-      - name: Verify source pins and official runtime
-        id: prepare
-        env:
-          COREML_WEIGHTS: ${{ needs.preflight.outputs.weights }}
-        run: python -Bu -m coreml.build prepare
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: cache/skill
-          key: ${{ steps.prepare.outputs.skill }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: cache/direction
-          key: ${{ steps.prepare.outputs.direction }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: cache/bars
-          key: ${{ steps.prepare.outputs.bars }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: cache/det
-          key: ${{ steps.prepare.outputs.det }}
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: cache/rec
-          key: ${{ steps.prepare.outputs.rec }}
-      - name: Restore C++ objects across compatible Alpha builds
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: cache/objects
-          key: ${{ steps.prepare.outputs.objects }}${{ fromJSON(inputs.target).commit }}-${{ hashFiles('coreml/native/**', 'coreml/*.patch', 'coreml/*.cmake', 'coreml/build.py', 'coreml/compiler.py', 'coreml/models.py', 'coreml/requirements.txt') }}
-          restore-keys: ${{ steps.prepare.outputs.objects }}
-      - name: Compile, verify arm64 signatures, replay ZIP and test fallback
-        run: python -Bu -m coreml.build build
-      - id: pack
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ fromJSON(inputs.target).release }}-${{ github.run_attempt }}
-          path: dist/
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 3
-
   audit:
     name: Verify candidate on Linux
-    needs: [preflight, build]
-    if: >-
-      !cancelled() && !inputs.publish && needs.preflight.result == 'success' &&
-      (needs.preflight.outputs.artifact != '' || needs.build.result == 'success')
+    needs: preflight
+    if: ${{ !inputs.publish && needs.preflight.outputs.reused == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -175,11 +93,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install pinned ad-hoc signing tool for reproducibility check
-        if: needs.preflight.outputs.reused == 'true'
         run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.preflight.outputs.artifact || needs.build.outputs.artifact }}
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
           merge-multiple: true
           path: dist
       - name: Compare candidate against official archive
@@ -190,11 +107,10 @@ jobs:
 
   publish:
     name: Verify and publish prerelease
-    needs: [preflight, build]
+    needs: preflight
     if: >-
-      !cancelled() && inputs.publish && github.repository == 'keleus/maa-core-delta' &&
-      github.ref == 'refs/heads/main' && needs.preflight.result == 'success' &&
-      (needs.preflight.outputs.artifact != '' || needs.build.result == 'success')
+      inputs.publish && github.repository == 'keleus/maa-core-delta' &&
+      github.ref == 'refs/heads/main' && needs.preflight.outputs.reused == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
@@ -204,11 +120,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install pinned ad-hoc signing tool for reproducibility check
-        if: needs.preflight.outputs.reused == 'true'
         run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.preflight.outputs.artifact || needs.build.outputs.artifact }}
+          artifact-ids: ${{ needs.preflight.outputs.artifact }}
           merge-multiple: true
           path: dist
       - name: Verify original, publish by draft ID and check public SHA-256
