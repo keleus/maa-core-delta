@@ -18,7 +18,7 @@ python3 -Bu -m coreml.targets
 
 ## Ubuntu 优先构建
 
-定时任务与普通推送优先在 Ubuntu 上完成。只有首次构建五模型包、找不到可用基线，或原生构建输入改变时才申请 macOS runner。若要禁止自动任务排队，在仓库 Actions Variables 中设置 `COREML_UBUNTU_ONLY=true`。此时没有可复用构建就跳过加速包并在任务摘要中说明，通用版更新照常进行。维护者可手动运行工作流并勾选 `publish` 刷新缺少的版本。手动运行在必要时仍会使用 Mac。
+定时任务与普通推送优先在 Ubuntu 上完成。只有首次构建五模型包、找不到可用基线，或原生构建输入改变时才申请 macOS runner。若要禁止自动任务排队，在仓库 Actions Variables 中设置 `COREML_UBUNTU_ONLY=true`。此时没有可复用构建就跳过加速包并在任务摘要中说明，通用版更新照常进行。维护者可手动运行工作流并勾选 `publish` 刷新缺少的版本。手动运行在必要时仍会使用 Mac。默认的 macOS 26 机器排队过久时，可在手动验证时勾选 `test_macos_15` 试用 macOS 15。发布时忽略该选项。
 
 [复用逻辑](reuse.py)在最近 100 条发布中查找上一个 r2 包，核对 Actions 发布者、构建提交、附件大小与 SHA-256。通过 `replay_from` 直接定位实际在 Mac 上回放过的原始包。不会从另一个重打包版本逐次修改动态库。来源或摘要异常时停止发布。
 

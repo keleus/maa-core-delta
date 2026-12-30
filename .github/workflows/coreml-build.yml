@@ -6,6 +6,9 @@ on:
       target:
         type: string
         required: true
+      test_macos_15:
+        type: boolean
+        default: false
       publish:
         type: boolean
         required: true
@@ -86,7 +89,7 @@ jobs:
       needs.preflight.outputs.reused == 'false' &&
       (vars.COREML_UBUNTU_ONLY != 'true' || github.event_name == 'workflow_dispatch')
     name: Build and replay ${{ fromJSON(inputs.target).release }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.test_macos_15 && !inputs.publish && 'macos-15' || 'macos-26' }}
     timeout-minutes: 50
     permissions:
       contents: read

@@ -17,6 +17,10 @@ on:
       - .github/workflows/coreml*.yml
   workflow_dispatch:
     inputs:
+      test_macos_15:
+        description: Use macOS 15 for a native verification if Ubuntu cannot reuse a baseline (ignored for publishing)
+        type: boolean
+        default: false
       publish:
         description: Publish a new Alpha Apple Silicon prerelease on main
         type: boolean
@@ -65,4 +69,5 @@ jobs:
     uses: ./.github/workflows/coreml-build.yml
     with:
       target: ${{ needs.plan.outputs.target }}
+      test_macos_15: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish && inputs.test_macos_15 }}
       publish: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) }}
