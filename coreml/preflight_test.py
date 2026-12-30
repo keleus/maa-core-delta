@@ -29,8 +29,8 @@ class Preflight(unittest.TestCase):
     def test_weight_refresh_requires_corresponding_official_archive(self):
         with isolated_test() as (root, _):
             paths = models.weights(root)
-            paths["skill"].parent.mkdir(parents=True)
             for path in paths.values():
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
             classifier(paths["skill"])
             hashes = {k: models.digest(p) for k, p in paths.items()}

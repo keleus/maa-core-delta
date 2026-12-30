@@ -1,4 +1,4 @@
-"""Compile only the three SHA-bound battle models. Never replace OCR or ship Python."""
+"""Compile five SHA-bound models for battle and OCR. Keep the original ONNX files."""
 import hashlib
 import json
 from pathlib import Path
@@ -9,11 +9,13 @@ import subprocess
 import tempfile
 
 HERE = Path(__file__).resolve().parent
-# key, path in resource/onnx, input size, output shape, format
+# key, model stem, input size, output shape, format
 SPECS = (
     ("skill", "skill_ready_cls", 64, (1, 3), "NeuralNetwork"),
     ("direction", "deploy_direction_cls", 96, (1, 4), "NeuralNetwork"),
     ("bars", "operators_det", 640, (1, 5, 8400), "MLProgram"),
+    ("det", "det", (544, 960), (1, 1, 544, 960), "MLProgram"),
+    ("rec", "rec", (48, 320), (1, 40, 18710), "MLProgram"),
 )
 
 
@@ -23,7 +25,13 @@ def digest(path):
 
 
 def weights(runtime):
-    return {key: runtime / "resource/onnx" / (stem + ".onnx") for key, stem, *_ in SPECS}
+    return {key: (runtime / "resource/PaddleOCR" / stem / "inference.onnx" if key in ("det", "rec")
+                  else runtime / "resource/onnx" / (stem + ".onnx")) for key, stem, *_ in SPECS}
+
+
+def input_shape(size):
+    h, w = size if isinstance(size, tuple) else (size, size)
+    return (1, 3, h, w)
 
 
 def hashes(folder):
@@ -61,14 +69,17 @@ def specialize(path, spec):
     x, = graph.input
     y, = graph.output
     names = ("images", "output0") if key == "bars" else ("input", "output")
+    ocr = key in ("det", "rec")
+    if ocr:
+        names = ("x", "fetch_name_0")
     if (x.name, y.name) != names:
         raise ValueError(f"{key}: input/output names changed")
-    for tensor, expected in [(x, (1, 3, size, size)), (y, shape)]:
+    for tensor, expected in [(x, input_shape(size)), (y, shape)]:
         info = tensor.type.tensor_type
         if info.elem_type != onnx.TensorProto.FLOAT:
             raise ValueError("expected float input/output")
         for i, (dim, value) in enumerate(zip(info.shape.dim, expected, strict=True)):
-            if dim.dim_value != value and not (i == 0 and key == "skill" and dim.dim_param):
+            if dim.dim_value != value and not ((ocr or (i == 0 and key == "skill")) and dim.dim_param):
                 raise ValueError(f"{key} model shape changed")
     if key == "direction":
         last = graph.node.pop()
@@ -91,7 +102,7 @@ def compile_one(source, spec, destination):
     import onnx
     import onnxruntime as ort
     key, _, size, expected, fmt = spec
-    shape = (1, 3, size, size)
+    shape = input_shape(size)
     model = specialize(source, spec)
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 2
@@ -104,7 +115,7 @@ def compile_one(source, spec, destination):
         onnx.save(model, work / "model.onnx")
         opts.enable_profiling = True
         opts.profile_file_prefix = str(work / "trace")
-        provider = {"ModelFormat": fmt, "MLComputeUnits": "CPUAndNeuralEngine",
+        provider = {"ModelFormat": fmt, "MLComputeUnits": "CPUAndGPU" if key in ("det", "rec") else "CPUAndNeuralEngine",
                     "RequireStaticInputShapes": "1", "ModelCacheDirectory": str(work / "cache")}
         session = ort.InferenceSession(str(work / "model.onnx"), sess_options=opts,
                                        providers=[("CoreMLExecutionProvider", provider)])

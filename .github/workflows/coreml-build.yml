@@ -21,13 +21,15 @@ env:
 
 jobs:
   preflight:
-    name: Validate Alpha source, patches and ONNX on Ubuntu
+    name: Validate Alpha and try a resource-only build on Ubuntu
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
       weights: ${{ steps.check.outputs.weights }}
+      reused: ${{ steps.reuse.outputs.reused }}
+      artifact: ${{ steps.pack.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +46,8 @@ jobs:
             src/MaaCore/Vision/Battle
             tools
             resource/onnx
+            resource/PaddleOCR/det
+            resource/PaddleOCR/rec
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -55,9 +59,32 @@ jobs:
       - name: Check patch applicability, transform ONNX graphs and run CPU probes
         id: check
         run: python -Bu -m coreml.preflight
+      - name: Install pinned ad-hoc signing tool
+        run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
+      - name: Check the last native release and repackage matching inputs
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COREML_WEIGHTS: ${{ steps.check.outputs.weights }}
+        run: python -Bu -m coreml.reuse
+      - name: Explain deferred native refresh
+        if: steps.reuse.outputs.reused == 'false' && vars.COREML_UBUNTU_ONLY == 'true' && github.event_name != 'workflow_dispatch'
+        run: echo 'Native inputs changed or no baseline exists. Run MaaCore Apple Silicon manually to refresh it.' >> "$GITHUB_STEP_SUMMARY"
+      - id: pack
+        if: steps.reuse.outputs.reused == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ fromJSON(inputs.target).release }}-${{ github.run_attempt }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   build:
     needs: preflight
+    if: >-
+      needs.preflight.outputs.reused == 'false' &&
+      (vars.COREML_UBUNTU_ONLY != 'true' || github.event_name == 'workflow_dispatch')
     name: Build and replay ${{ fromJSON(inputs.target).release }}
     runs-on: macos-26
     timeout-minutes: 50
@@ -105,6 +132,14 @@ jobs:
         with:
           path: cache/bars
           key: ${{ steps.prepare.outputs.bars }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/det
+          key: ${{ steps.prepare.outputs.det }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/rec
+          key: ${{ steps.prepare.outputs.rec }}
       - name: Restore C++ objects across compatible Alpha builds
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -124,45 +159,58 @@ jobs:
 
   audit:
     name: Verify candidate on Linux
-    needs: build
-    if: '!inputs.publish'
+    needs: [preflight, build]
+    if: >-
+      !cancelled() && !inputs.publish && needs.preflight.result == 'success' &&
+      (needs.preflight.outputs.artifact != '' || needs.build.result == 'success')
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned ad-hoc signing tool for reproducibility check
+        if: needs.preflight.outputs.reused == 'true'
+        run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
+          artifact-ids: ${{ needs.preflight.outputs.artifact || needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
       - name: Compare candidate against official archive
         env:
           GH_TOKEN: ${{ github.token }}
+          COREML_REUSED: ${{ needs.preflight.outputs.reused }}
         run: python3 -Bu -m coreml.release
 
   publish:
     name: Verify and publish prerelease
-    needs: build
-    if: inputs.publish && github.repository == 'keleus/maa-core-delta' && github.ref == 'refs/heads/main'
+    needs: [preflight, build]
+    if: >-
+      !cancelled() && inputs.publish && github.repository == 'keleus/maa-core-delta' &&
+      github.ref == 'refs/heads/main' && needs.preflight.result == 'success' &&
+      (needs.preflight.outputs.artifact != '' || needs.build.result == 'success')
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install pinned ad-hoc signing tool for reproducibility check
+        if: needs.preflight.outputs.reused == 'true'
+        run: bash coreml/signing-tool.sh >> "$GITHUB_PATH"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.artifact }}
+          artifact-ids: ${{ needs.preflight.outputs.artifact || needs.build.outputs.artifact }}
           merge-multiple: true
           path: dist
       - name: Verify original, publish by draft ID and check public SHA-256
         env:
           GH_TOKEN: ${{ github.token }}
           COREML_PUBLISH: ${{ inputs.publish }}
+          COREML_REUSED: ${{ needs.preflight.outputs.reused }}
         run: python3 -Bu -m coreml.release --publish

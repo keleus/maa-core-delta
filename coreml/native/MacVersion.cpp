@@ -1,8 +1,9 @@
 #include "MacVersion.h"
+#include "MacVersionSlot.h"
 
 const char* mygo::runtimeVersion() noexcept
 {
-    return MYGO_RUNTIME_VERSION;
+    return packagedVersion();
 }
 
 const char* mygo::buildTimestamp() noexcept

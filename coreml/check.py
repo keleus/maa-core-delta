@@ -13,12 +13,12 @@ from .models import HERE, digest
 SAMPLES = HERE / "samples.json"
 CASES = json.loads(SAMPLES.read_text())
 # Expected successful Core ML predictions and failed model initializations
-# for skill, direction, bars. A disabled backend should not be attempted.
+# for skill, direction, bars, text detection and recognition. A disabled backend should not be attempted.
 COUNTS = {
-    "onnx": ([0, 0, 0], [0, 0, 0]),
-    "native": ([3, 2, 1], [0, 0, 0]),
-    "overlay": ([0, 2, 1], [1, 0, 0]),
-    "missing": ([0, 0, 0], [1, 1, 1]),
+    "onnx": ([0, 0, 0, 0, 0], [0, 0, 0, 0, 0]),
+    "native": ([3, 2, 1, 1, 5], [0, 0, 0, 0, 0]),
+    "overlay": ([0, 2, 1, 1, 0], [1, 0, 0, 0, 1]),
+    "missing": ([0, 0, 0, 0, 0], [1, 1, 1, 1, 1]),
 }
 
 
@@ -31,7 +31,7 @@ def samples(folder):
         file = folder / (name + ".png")
         if not file.exists():
             subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", str(4 << 20),
-                            "--max-time", "120", "--retry", "3", "--retry-all-errors",
+                            "--connect-timeout", "15", "--max-time", "120", "--retry", "3", "--retry-all-errors",
                             "-o", file, row["url"]], check=True)
         if digest(file) != row["sha256"]:
             raise ValueError(f"fixture digest changed: {name}")
@@ -79,6 +79,9 @@ def iou(a, b):
 def compare(report, baseline, version, mode):
     if report["version"] != version or (report["hits"], report["failures"]) != COUNTS[mode]:
         raise ValueError(f"incorrect version or backend counts: {report}")
+    if (report["words"] != baseline["words"] or len(report["words"]) != 7
+            or not any("基建" in word for word, _ in report["words"])):
+        raise ValueError("Chinese OCR changed text or geometry")
     if report["clocks"] != [["17:29:57"]] * 3:
         raise ValueError(f"incorrect dorm clock: {report['clocks']}")
     for row in CASES:

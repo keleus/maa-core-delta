@@ -1,4 +1,5 @@
 """Run explicitly in the Core ML workflow so mirror tests stay independent."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from zipfile import ZipFile
 import alpha
 import delta
 import publish
-from . import build, check, compiler, models, release, targets
+from . import baseline, build, check, compiler, models, release, reuse, targets
 from .targets import Target
 
 SHA = "a" * 40
@@ -28,7 +29,7 @@ class Planning(unittest.TestCase):
         self.assertTrue(ALPHA.tag.startswith("coreml-r"))
         self.assertNotEqual(ALPHA.name, ALPHA.runtime.name)
         self.assertIsNone(publish.TAG.fullmatch(ALPHA.tag))
-        self.assertEqual(ALPHA.version("v1.0.0-1-gaaaaaaa"), "v1.0.0-1-gaaaaaaa+mygo.coreml.1")
+        self.assertEqual(ALPHA.version("v1.0.0-1-gaaaaaaa"), "v1.0.0-1-gaaaaaaa+mygo.coreml.2")
         with self.assertRaises(ValueError):
             ALPHA.version("v1.0.0-1-g1234567")
 
@@ -158,7 +159,11 @@ class Integrity(unittest.TestCase):
         (core / "Utils").mkdir(parents=True)
         config = utils / "version.cmake"
         config.write_text('add_compile_definitions(MAA_VERSION="${MAA_HASH_VERSION}")')
+        utility = utils.parent / "source/Logger/Logger.cpp"
+        utility.parent.mkdir(parents=True)
+        utility.write_text('#pragma message("MaaUtils MAA_VERSION: " MAA_VERSION)\nlog << MAA_VERSION;')
         build.isolate_version(self.tmp)
+        self.assertIn("packagedVersion()", utility.read_text())
         self.assertNotIn("MAA_VERSION", config.read_text())
         cmake = (core / "CMakeLists.txt").read_text()
         self.assertIn("MacVersion.cpp", cmake)
@@ -177,8 +182,8 @@ class Integrity(unittest.TestCase):
     def test_corrupt_cache_cannot_generate_header(self):
         source = self.tmp / "runtime"
         paths = models.weights(source)
-        paths["skill"].parent.mkdir(parents=True)
         for path in paths.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"onnx")
         with patch.object(models.platform, "system", return_value="Darwin"), \
                 patch.object(models.platform, "machine", return_value="arm64"), \
@@ -221,11 +226,13 @@ class Integrity(unittest.TestCase):
         note = self.tmp / "manifest.json"
         meta = dict(format=1, kind="macos-arm64-coreml", dependencies=build.PINS,
                     target=ALPHA.encode(), core=ALPHA.version("v1.0.0-1-gaaaaaaa"), official_version="v1.0.0-1-gaaaaaaa",
+                    native_inputs="a"*64, replay_from=ALPHA.tag,
                     builder=build.builder(), full=dict(name=ALPHA.name, size=7, digest=delta.sha256(zip_path)),
-                    checks={m: dict(hits=h, failures=f, reviews=[0]*3) for m, (h, f) in check.COUNTS.items()})
+                    checks={m: dict(hits=h, failures=f, reviews=[0]*len(h)) for m, (h, f) in check.COUNTS.items()})
         note.write_text(json.dumps(meta))
         self.assertEqual(release.verify_manifest(self.tmp, ALPHA), meta)
-        for change in [dict(builder={"commit": SHA, "run": 46}), dict(checks={}),
+        for change in [dict(native_inputs="bad"), dict(replay_from="v1.0.0"),
+                       dict(builder={"commit": SHA, "run": 46}), dict(checks={}),
                        dict(target=dict(ALPHA.encode(), commit="f" * 40))]:
             note.write_text(json.dumps({**meta, **change}))
             with self.assertRaises(ValueError):
@@ -235,8 +242,121 @@ class Integrity(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.verify_manifest(self.tmp, ALPHA)
 
+    def test_ocr_and_battle_manifest_must_match_each_original(self):
+        archive = self.tmp / "source.zip"
+        paths = models.weights(Path("."))
+        self.assertEqual(set(paths), {"skill", "direction", "bars", "det", "rec"})
+        identities = {}
+        with ZipFile(archive, "w") as z:
+            for name, path in paths.items():
+                z.writestr(path.as_posix(), name.encode())
+                sha = hashlib.sha256(name.encode()).hexdigest()
+                identities[name] = dict(onnx=sha, key=f"macml-{name}-{'a'*24}-{sha}",
+                                        files={"coremldata.bin": sha})
+        with ZipFile(archive) as z:
+            members = {i.filename: i for i in z.infolist()}
+            manifest = {"models": identities}
+            self.assertEqual(len(release.model_files(manifest, z, members)), 5)
+            identities["rec"]["onnx"] = identities["det"]["onnx"]
+            with self.assertRaisesRegex(ValueError, "weights"):
+                release.model_files(manifest, z, members)
+            del identities["det"]
+            with self.assertRaisesRegex(ValueError, "model set"):
+                release.model_files(manifest, z, members)
+
+    def test_native_field_changes_only_the_version(self):
+        old = ALPHA.version("v1.0.0-1-gaaaaaaa")
+        new = ALPHA.version("v1.0.0-108-gaaaaaaa")
+        binary = b"before" + baseline.field(old) + b"after"
+        result = baseline.stamp(binary, old, new)
+        self.assertEqual(len(result), len(binary))
+        self.assertEqual(result, b"before" + baseline.field(new) + b"after")
+        for bad in (b"", binary * 2, result, binary.replace(b"\0", b"x")):
+            with self.assertRaisesRegex(ValueError, "version"):
+                baseline.stamp(bad, old, new)
+        with self.assertRaisesRegex(ValueError, "version"):
+            baseline.stamp(binary, old, "x" * 160)
+
+    def test_resource_only_reuse_requires_all_native_inputs(self):
+        tree = b"".join(b"040000 tree aaaa\t" + name.encode() + b"\n" for name in baseline.TREES)
+        resource = self.tmp / "resource"
+        tracked = ["ocr_config.json", "PaddleOCR/rec/keys.txt", "PaddleCharOCR/det/inference.onnx",
+                   "ocr_compat/client_cn.png", "onnx/skill_ready_cls.onnx"]
+        files = [resource / name for name in tracked] + [self.tmp / "libonnxruntime.dylib"]
+        for path in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"initial")
+
+        def fingerprint():
+            return baseline.fingerprint(self.tmp, self.tmp, build.REBUILT)
+
+        with patch.object(baseline.subprocess, "check_output", return_value=tree) as git:
+            original = fingerprint()
+            (resource / "version.json").write_bytes(b"new resource version")
+            (self.tmp / "libMaaCore.dylib").write_bytes(b"new official core")
+            self.assertEqual(original, fingerprint())
+            for path in files:
+                path.write_bytes(b"different")
+                self.assertNotEqual(original, fingerprint(), path)
+                path.write_bytes(b"initial")
+            git.return_value = tree.replace(b"aaaa", b"bbbb")
+            self.assertNotEqual(original, fingerprint())
+            git.return_value = b""
+            with self.assertRaisesRegex(ValueError, "source trees"):
+                fingerprint()
+
+    def test_follow_only_the_original_native_release(self):
+        previous = "coreml-r2-alpha-26-55"
+        origin = "coreml-r2-alpha-25-54"
+        items = [dict(tag_name=previous, draft=False, published_at="2026-09-19")]
+        meta = dict(target=dict(release=origin), replay_from=origin)
+        with patch.object(publish, "api", return_value=items), patch.object(reuse, "published") as lookup:
+            lookup.side_effect = [dict(replay_from=origin), meta]
+            self.assertEqual(reuse.find_native(ALPHA), meta)
+            lookup.side_effect = [dict(replay_from=origin), dict(meta, replay_from=previous)]
+            with self.assertRaisesRegex(ValueError, "recursive"):
+                reuse.find_native(ALPHA)
+            items.clear()
+            self.assertIsNone(reuse.find_native(ALPHA))
+
+    def test_replay_metadata_must_match_both_release_assets(self):
+        full = dict(name=ALPHA.name, size=123, digest=HASH)
+        meta = dict(kind="macos-arm64-coreml", format=1, target=ALPHA.encode(),
+                    builder=dict(commit=SHA), full=full, official_version="v1.0.0", core=ALPHA.version("v1.0.0"))
+        note = json.dumps(meta).encode()
+        manifest = dict(name="manifest.json", size=len(note), id=3, state="uploaded",
+                        digest="sha256:" + hashlib.sha256(note).hexdigest())
+        archive = dict(full, state="uploaded")
+        item = dict(author=dict(login="github-actions[bot]"), prerelease=True,
+                    target_commitish=SHA, assets=[archive, manifest])
+        with patch.object(targets, "public_release", return_value=item), \
+                patch.object(reuse.subprocess, "check_output", return_value=note):
+            self.assertEqual(reuse.published(ALPHA.tag), meta)
+            archive["size"] += 1
+            with self.assertRaisesRegex(ValueError, "metadata"):
+                reuse.published(ALPHA.tag)
+            manifest["digest"] = HASH
+            with self.assertRaisesRegex(ValueError, "manifest digest"):
+                reuse.published(ALPHA.tag)
+
+    def test_untrusted_replay_publisher(self):
+        with patch.object(targets, "public_release", return_value=dict(prerelease=True, author=dict(login="user"))):
+            with self.assertRaisesRegex(ValueError, "untrusted"):
+                reuse.published(ALPHA.tag)
+        with self.assertRaisesRegex(ValueError, "tag"):
+            reuse.published("coreml-r1-alpha-1-2")
+
+    def test_ubuntu_stops_before_downloading_on_source_change(self):
+        native = dict(dependencies=build.PINS, native_inputs="a"*64)
+        with patch.object(reuse, "find_native", return_value=native), \
+                patch.object(build, "official", return_value=(None, "v1.0.0")), \
+                patch.object(build, "extract"), patch.object(build, "verify_preflight"), \
+                patch.object(baseline, "fingerprint", return_value="b"*64), patch.object(reuse, "download") as get:
+            self.assertFalse(reuse.try_reuse(ALPHA, self.tmp, self.tmp/"work", self.tmp/"dist", {}))
+            get.assert_not_called()
+
     def test_closed_backend_cannot_pass_native(self):
-        fake = dict(version="v", hits=[0]*3, failures=[0]*3)
+        fake = dict(version="v", hits=[0]*5, failures=[0]*5)
         with self.assertRaisesRegex(ValueError, "backend"):
             check.compare(fake, fake, "v", "native")
 

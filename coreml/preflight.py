@@ -26,7 +26,7 @@ def check_model(path, spec):
         raise ValueError(f"invalid ONNX input for {name}")
     # Same shape checks, direction head removal and FP16 graph as the Mac converter.
     adapted = models.specialize(path, spec)
-    image = np.random.default_rng(42).random((1, 3, size, size), dtype=np.float32)
+    image = np.random.default_rng(42).random(models.input_shape(size), dtype=np.float32)
     original = predict(path.read_bytes(), image, shape)
     candidate = predict(adapted.SerializeToString(), image, shape)
     if name == "direction":

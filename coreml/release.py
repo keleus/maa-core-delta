@@ -1,4 +1,4 @@
-"""Review a Mac artifact on Linux without executing anything from the builder."""
+"""Review an Apple Silicon artifact on Linux without executing anything from the builder."""
 import argparse
 import hashlib
 import json
@@ -14,7 +14,7 @@ from zipfile import ZipFile
 import alpha
 import delta
 import publish
-from . import build, check, models, targets
+from . import baseline, build, check, models, targets
 from .targets import REPO, UPSTREAM, Target
 
 HEX = re.compile("[0-9a-f]{64}")
@@ -37,9 +37,9 @@ def model_files(manifest, original, members):
     if set(identities) != {spec[0] for spec in models.SPECS}:
         raise ValueError("wrong model set")
     expected = {}
-    for key, stem, *_ in models.SPECS:
+    for key, path in models.weights(Path(".")).items():
         entry = identities[key]
-        sha = hashlib.sha256(original.read(members[f"resource/onnx/{stem}.onnx"])).hexdigest()
+        sha = hashlib.sha256(original.read(members[path.as_posix()])).hexdigest()
         if (entry["onnx"] != sha or not re.fullmatch(f"macml-{key}-[0-9a-f]{{24}}-{sha}", entry["key"])
                 or "coremldata.bin" not in entry["files"]):
             raise ValueError("compiled model does not match official weights")
@@ -77,7 +77,9 @@ def verify_zip(path, official, manifest, target):
             elif name in libs:
                 if struct.unpack_from("<4I", data)[0::3] != (0xfeedfacf, 6) or struct.unpack_from("<I", data, 4)[0] != ARM64:
                     raise ValueError("expected an arm64 Mach-O dynamic library")
-                if name not in build.REBUILT and data != arm64_slice(original.read(before[name])):
+                if name in build.REBUILT:
+                    baseline.stamp(data, manifest["core"], manifest["core"])
+                elif data != arm64_slice(original.read(before[name])):
                     raise ValueError(f"modified upstream dependency: {name}")
             elif data != original.read(before[name]):
                 raise ValueError(f"modified upstream resource: {name}")
@@ -94,11 +96,14 @@ def verify_manifest(folder, target):
             or meta["core"] != target.version(meta["official_version"])
             or meta["full"] != dict(name=target.name, size=path.stat().st_size, digest=delta.sha256(path))):
         raise ValueError("incorrect build origin or checksum")
+    if not HEX.fullmatch(meta["native_inputs"]) or not re.fullmatch(
+            rf"coreml-r{targets.REVISION}-alpha-[1-9][0-9]*-[1-9][0-9]*", meta["replay_from"]):
+        raise ValueError("missing native replay identity")
     if set(meta["checks"]) != set(check.COUNTS):
         raise ValueError("incomplete offline replay")
     for mode, (hits, failures) in check.COUNTS.items():
         report = meta["checks"][mode]
-        if (report["hits"] != hits or report["failures"] != failures or len(report["reviews"]) != 3
+        if (report["hits"] != hits or report["failures"] != failures or len(report["reviews"]) != len(hits)
                 or any(type(n) is not int or not 0 <= n <= k for n, k in zip(report["reviews"], hits, strict=True))):
             raise ValueError(f"unexpected {mode} counts")
     return meta
@@ -129,6 +134,12 @@ def release(target, folder, upload):
         if meta["official_version"] != base:
             raise ValueError("unexpected upstream core version")
         verify_zip(folder / target.name, original, meta, target)
+        reused = meta["replay_from"] != target.tag
+        if reused != (os.getenv("COREML_REUSED") == "true"):
+            raise ValueError("unexpected build path")
+        if reused:
+            from . import reuse
+            reuse.audit(folder / target.name, meta, Path(tmp))
     print(f"{target.tag}: verified source, replay counts, arm64 slices, resources and compiled models")
     if not upload or targets.present(target):
         return
@@ -137,14 +148,16 @@ def release(target, folder, upload):
     notes = [
         f"**非官方 Apple Silicon 预发布包** · `{meta['core']}` · macOS 14+ arm64。"
         "仅供选择此构建的客户端使用。采用 ad-hoc 签名，未做 Developer ID 公证。",
-        "战斗技能、部署方向和血条使用 Core ML，系统决定实际计算单元。保留原版 ONNX 和文字模型。"
+        "技能、部署方向、血条及适配尺寸的文字检测和识别使用 Core ML。保留原版 ONNX 回退。"
         "运行前设置 `MAA_MYGO_DISABLE_COREML=1` 可关闭加速。",
         f"[官方渠道镜像](https://github.com/{REPO}/releases/tag/{target.runtime.tag}) · "
         f"[上游源码](https://github.com/{UPSTREAM}/tree/{target.commit}) · "
         f"[上游许可](https://github.com/{UPSTREAM}/blob/{target.commit}/LICENSE) · "
         f"[用户协议](https://github.com/{UPSTREAM}/blob/{target.commit}/terms-of-service.md)",
         f"[加速源码与构建脚本](https://github.com/{REPO}/tree/{owner['commit']}/coreml) · "
-        f"[构建与回放](https://github.com/{REPO}/actions/runs/{owner['run']})",
+        f"[构建记录](https://github.com/{REPO}/actions/runs/{owner['run']})",
+        (f"Ubuntu 复用[原生回放及构建](https://github.com/{REPO}/releases/tag/{meta['replay_from']})，"
+         "本次更新未在 Mac 上重新回放。" if reused else "本次构建已在 Mac 上完成四组离线回放。"),
         f"完整包 SHA-256 `{meta['full']['digest'][7:]}`",
     ]
     if existing and (existing.get("target_commitish") != owner["commit"]

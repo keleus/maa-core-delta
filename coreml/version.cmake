@@ -1,7 +1,7 @@
 # Include after both targets exist. The pinned MaaUtils version.cmake formerly
 # applied a different -DMAA_VERSION to *every* source file on each Alpha.
 set_property(SOURCE "${MAAUTILS_DIR}/source/Logger/Logger.cpp" TARGET_DIRECTORY MaaUtils
-             APPEND PROPERTY COMPILE_DEFINITIONS "MAA_VERSION=\"${MAA_HASH_VERSION}\"")
+             APPEND PROPERTY COMPILE_DEFINITIONS "MYGO_RUNTIME_VERSION=\"${MAA_HASH_VERSION}\"")
 target_compile_options(MaaCore PRIVATE -include MacVersion.h)
 set_property(SOURCE MacVersion.cpp APPEND PROPERTY
              COMPILE_DEFINITIONS "MYGO_RUNTIME_VERSION=\"${MAA_HASH_VERSION}\"")

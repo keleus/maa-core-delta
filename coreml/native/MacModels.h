@@ -7,7 +7,7 @@
 
 namespace mygo
 {
-enum Model : int { Skill, Direction, Bars, Count };
+enum Model : int { Skill, Direction, Bars, Detection, Recognition, Count };
 
 // Resource and OTA layers can override an ONNX file after initial registration.
 void registerWeights(std::string_view name, const std::filesystem::path& path);

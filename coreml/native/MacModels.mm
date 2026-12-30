@@ -31,6 +31,8 @@ constexpr Spec specs[] = {
     { "skill", "skill_ready_cls", 64, 64, 3 },
     { "direction", "deploy_direction_cls", 96, 96, 4 },
     { "bars", "operators_det", 640, 640, 5 * 8400 },
+    { "det", "PaddleOCR/det", 544, 960, 544 * 960 },
+    { "rec", "PaddleOCR/rec", 48, 320, 40 * 18710 },
 };
 static_assert(std::size(specs) == mygo::Count);
 
@@ -93,7 +95,8 @@ MLModel* load(mygo::Model kind)
         }
     }
     MLModelConfiguration* config = [MLModelConfiguration new];
-    config.computeUnits = MLComputeUnitsCPUAndNeuralEngine;
+    config.computeUnits = kind == mygo::Detection || kind == mygo::Recognition
+        ? MLComputeUnitsCPUAndGPU : MLComputeUnitsCPUAndNeuralEngine;
     NSError* error = nil;
     NSURL* url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path.c_str()]];
     MLModel* model = [MLModel modelWithContentsOfURL:url configuration:config error:&error];
@@ -111,6 +114,8 @@ NSArray<NSNumber*>* outputShape(mygo::Model model)
     case mygo::Skill: return @[ @1, @3 ];
     case mygo::Direction: return @[ @1, @4 ];
     case mygo::Bars: return @[ @1, @5, @8400 ];
+    case mygo::Detection: return @[ @1, @1, @544, @960 ];
+    case mygo::Recognition: return @[ @1, @40, @18710 ];
     default: return nil;
     }
 }
@@ -134,13 +139,33 @@ bool run(MLModel* model, mygo::Model kind, std::span<const float> input, std::sp
     if (!features) {
         return false;
     }
-    id<MLFeatureProvider> prediction = [model predictionFromFeatures:features error:&error];
+    // Let Core ML write straight into FastDeploy's contiguous FP32 storage.
+    // It may decline the backing. Keep the checked strided copy in that case.
+    MLMultiArray* backing = nil;
+    if (kind == mygo::Recognition || kind == mygo::Detection) {
+        NSArray* strides = kind == mygo::Recognition ? @[ @(40 * 18710), @18710, @1 ]
+                                                     : @[ @(544 * 960), @(544 * 960), @960, @1 ];
+        backing = [[MLMultiArray alloc] initWithDataPointer:output.data()
+            shape:outputShape(kind) dataType:MLMultiArrayDataTypeFloat32 strides:strides deallocator:nil error:&error];
+    }
+    id<MLFeatureProvider> prediction = nil;
+    if (backing) {
+        MLPredictionOptions* options = [MLPredictionOptions new];
+        options.outputBackings = @{ outKey: backing };
+        prediction = [model predictionFromFeatures:features options:options error:&error];
+    }
+    if (!prediction) {
+        prediction = [model predictionFromFeatures:features error:&error];
+    }
     MLMultiArray* result = [prediction featureValueForName:outKey].multiArrayValue;
     if (!result || result.dataType != MLMultiArrayDataTypeFloat32 || result.count != spec.output_count ||
         ![result.shape isEqualToArray:outputShape(kind)] || result.strides.count != result.shape.count) {
         fprintf(stderr, "%s Core ML inference failed: %s\n", spec.name,
                 error ? error.localizedDescription.UTF8String : "unexpected output");
         return false;
+    }
+    if (result == backing) {
+        return std::ranges::all_of(output, [](float x) { return std::isfinite(x); });
     }
     // Handle padded rows without changing the logical order of the tensor.
     const NSInteger width = result.shape.lastObject.integerValue;

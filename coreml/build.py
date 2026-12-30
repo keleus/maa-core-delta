@@ -12,7 +12,7 @@ import unicodedata
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import delta
-from . import check, compiler, models
+from . import baseline, check, compiler, models
 from .compiler import dependency
 from .models import HERE, digest
 from .targets import REPO, UPSTREAM, SHA, Target
@@ -64,6 +64,13 @@ def isolate_version(source):
     if text.count(flag) != 1:
         raise ValueError("MaaUtils version definition changed")
     config.write_text(text.replace(flag, ""))
+    logger = utils / "source/Logger/Logger.cpp"
+    pragma = '#pragma message("MaaUtils MAA_VERSION: " MAA_VERSION)'
+    text = logger.read_text()
+    if text.count(pragma) != 1 or text.count('<< MAA_VERSION;') != 1:
+        raise ValueError("MaaUtils logger version changed")
+    logger.write_text(text.replace(pragma, '#include "../../../MaaCore/MacVersionSlot.h"')
+                      .replace('<< MAA_VERSION;', '<< packagedVersion();'))
     core = source / "src/MaaCore"
     with (core / "CMakeLists.txt").open("a") as cmake:
         cmake.write("\n" + (HERE / "version.cmake").read_text() + "\n")
@@ -80,7 +87,7 @@ def patch_core(source, *, dry_run=False):
     if not dry_run:
         logger.write_text(text.replace(stamp, '"Built at", ::mygo::buildTimestamp()'))
     flags = ["--dry-run"] if dry_run else []
-    for patch in ("common", "battle"):
+    for patch in ("common", "battle", "ocr"):
         subprocess.run(["/usr/bin/patch", *flags, "-f", "-d", core, "-p1", "-F", "0", "-i", HERE / (patch + ".patch")],
                        check=True, stdin=subprocess.DEVNULL)
     for native in (HERE / "native").iterdir():
@@ -177,7 +184,7 @@ def sources(target, sha):
     return f"""# MaaCore for Apple Silicon
 
 This is an unofficial modified arm64 distribution. It includes native Core ML
-battle inference, ONNX fallback, in-memory OCR and isolated replay probes.
+battle and FP32 OCR inference, ONNX fallback, in-memory OCR and isolated replay probes.
 The original MAA resources and runtime dependencies retain their licenses.
 
 * MaaCore source and license: https://github.com/{UPSTREAM}/tree/{target.commit}
@@ -193,9 +200,6 @@ Set MAA_MYGO_DISABLE_COREML=1 before starting the core to disable Core ML.
 
 
 def package(target, source, runtime, base, identity, dist, fixtures):
-    owner = builder()
-    dist.mkdir()
-    archive = dist / target.name
     utils = source / "src/MaaUtils"
     share = utils / "MaaDeps/vcpkg/installed/maa-arm64-osx/share"
     notices = [b"MaaUtils\n\n" + (utils / "LICENSE.md").read_bytes()]
@@ -203,27 +207,42 @@ def package(target, source, runtime, base, identity, dist, fixtures):
         notices.append(file.parent.name.encode() + b"\n\n" + file.read_bytes())
     if len(notices) == 1:
         raise ValueError("MaaDeps copyright notices missing")
+    inputs = baseline.fingerprint(source, runtime, REBUILT)
+    archive = write_zip(target, source, runtime, dist, b"\n\n".join(notices))
+    with tempfile.TemporaryDirectory(dir=runtime.parent) as tmp:
+        copy = Path(tmp) / runtime.name
+        extract(archive, copy)
+        libs = check_libraries(copy)
+        for name in REBUILT:
+            baseline.stamp((copy / name).read_bytes(), runtime.name, runtime.name)
+        checks = check.verify(copy, fixtures)
+    write_manifest(target, base, archive, identity, libs, checks, inputs, target.tag)
+
+
+def write_zip(target, source, runtime, dist, notices):
+    dist.mkdir()
+    archive = dist / target.name
     with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=6) as z:
         z.write(source / "LICENSE", runtime.name + "/LICENSE")
-        z.writestr(runtime.name + "/THIRD-PARTY-NOTICES.txt", b"\n\n".join(notices))
-        z.writestr(runtime.name + "/SOURCE.md", sources(target, owner["commit"]))
+        z.writestr(runtime.name + "/THIRD-PARTY-NOTICES.txt", notices)
+        z.writestr(runtime.name + "/SOURCE.md", sources(target, builder()["commit"]))
         for file in sorted(runtime.rglob("*")):
             if file.is_symlink():
                 raise ValueError("unexpected runtime link")
             if file.is_file():
                 path = unicodedata.normalize("NFC", file.relative_to(runtime.parent).as_posix())
                 z.write(file, path)
-    with tempfile.TemporaryDirectory(dir=runtime.parent) as tmp:
-        copy = Path(tmp) / runtime.name
-        extract(archive, copy)
-        libs = check_libraries(copy)
-        checks = check.verify(copy, fixtures)
+    return archive
+
+
+def write_manifest(target, base, archive, identity, libs, checks, inputs, replay_from):
     full = {"name": archive.name, "size": archive.stat().st_size, "digest": delta.sha256(archive)}
-    manifest = {"format": 1, "kind": "macos-arm64-coreml", "target": target.encode(), "builder": owner,
-                "official_version": base, "core": runtime.name, "full": full, "dependencies": PINS,
-                "models": identity, "verified_dylibs": libs, "checks": checks}
-    (dist / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"Validated {full}", flush=True)
+    manifest = {"format": 1, "kind": "macos-arm64-coreml", "target": target.encode(), "builder": builder(),
+                "official_version": base, "core": target.version(base), "full": full, "dependencies": PINS,
+                "models": identity, "verified_dylibs": libs, "checks": checks,
+                "native_inputs": inputs, "replay_from": replay_from}
+    (archive.parent / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"Packaged {full}, native replay from {replay_from}", flush=True)
 
 
 def build(target, source, work, cache, dist):

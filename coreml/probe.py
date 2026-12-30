@@ -41,6 +41,10 @@ def replay(runtime, fixtures, mode):
         dest = home / "ota" / name
         dest.parent.mkdir(parents=True)
         dest.write_bytes((runtime / name).read_bytes() + b"\x32\x03ota")  # ModelProto.doc_string
+        rec = "resource/PaddleOCR/rec/inference.onnx"
+        dest = home / "ota" / rec
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes((runtime / rec).read_bytes() + b"\x32\x03ota")
         require(load(os.fsencode(home / "ota")), "load model overlay")
     handle = bind("AsstCreate", ptr)()
     require(handle, "create")
@@ -62,6 +66,36 @@ def replay(runtime, fixtures, mode):
             item = json.loads(data)
             require(code == 20003 and item["what"] == "OcrEvalItem" and item["details"]["ok"], "OCR callback")
             clocks.append([w["text"] for w in item["details"]["results"]])
+        # Full-frame detection followed by recognition of multiple Chinese lines.
+        cn = (runtime / "resource/ocr_compat/client_cn.png").read_bytes()
+        require(ocr(cn, format="png", roi=[0, 0, 1280, 720], without_det=False), "Chinese OCR")
+        (code, data), = events
+        events.clear()
+        item = json.loads(data)
+        require(code == 20003 and item["details"]["ok"], "Chinese OCR callback")
+        words = [(w["text"], w["rect"]) for w in item["details"]["results"]]
+        # A seven-line page can send variable-width batches to ONNX. Require
+        # an actual Core ML recognition on an isolated short Chinese line too.
+        previous = count(4, 0)
+        require(ocr(cn, format="png", roi=[73, 45, 152, 54]), "Chinese line")
+        (code, data), = events
+        events.clear()
+        line = json.loads(data)["details"]
+        require(code == 20003 and line["ok"] and [w["text"] for w in line["results"]] == ["开始行动"],
+                "Chinese line recognition")
+        require(count(4, 0) - previous == int(mode == "native"), "Chinese line backend")
+        # The same pixels must reuse the raw result. A same-sized different
+        # crop must run the model even when it produces the same text.
+        for x, expected in ((73, 0), (72, 1), (73, 0)):
+            previous = count(4, 0)
+            require(ocr(cn, format="png", roi=[x, 45, 152, 54]), "repeat Chinese line")
+            (code, data), = events
+            events.clear()
+            repeated = json.loads(data)["details"]
+            require(code == 20003 and repeated["ok"], "repeated OCR callback")
+            if x == 73:
+                require(repeated["results"] == line["results"], "repeated line text, score and location")
+            require(count(4, 0) - previous == expected * int(mode == "native"), "line cache invalidation")
         results = {}
         for row in json.loads((fixtures / "samples.json").read_text()):
             name = row["name"]
@@ -75,8 +109,8 @@ def replay(runtime, fixtures, mode):
                 events.clear()
                 require(code == kind, "battle callback")
                 results[name] = json.loads(data)["values"]
-        counts = {k: [count(i, j) for i in range(3)] for j, k in enumerate(("hits", "failures", "reviews"))}
-        report = dict(version=version, clocks=clocks, results=results, **counts)
+        counts = {k: [count(i, j) for i in range(5)] for j, k in enumerate(("hits", "failures", "reviews"))}
+        report = dict(version=version, clocks=clocks, words=words, results=results, **counts)
         Path("result.json").write_text(json.dumps(report, allow_nan=False))
     finally:
         bind("AsstDestroy", None, ptr)(handle)

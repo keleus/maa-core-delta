@@ -2,7 +2,7 @@
 
 [版本选择](targets.py)与通用版补丁共用 [Alpha 选择规则](../alpha.py)。只接受上游仓库 `dev-v2` 的成功推送构建、对应的 `ci.yml` 和 macOS 附件，且本仓库必须已有匹配的 Alpha 增量清单。历史稳定版和公测版保留，[原构建脚本](https://github.com/keleus/maa-core-delta/tree/11ea42837200ff4dfaa7f7d76420bf54d0b87a23/coreml)可按提交查阅。
 
-例如标签 `coreml-r1-alpha-19806-18060138559` 对应运行库 `v6.24.0-beta.1-5-g1b82605302+mygo.coreml.1`。上游内部版本可以包含 `beta`，渠道由官方 Actions 运行和附件 ID 确定。请用独立安装目录保留通用版。加速包提供完整 ZIP 和 `manifest.json`，不使用通用版差分文件。ZIP 包含 arm64 动态库、`resource/`、`LICENSE`、第三方声明和指向具体提交的 `SOURCE.md`。用户设备不需要安装 Python。
+五模型包使用 `coreml-r2-alpha-<构建号>-<附件 ID>`，运行库版本追加 `+mygo.coreml.2`。历史三模型包保留原 r1 标签。上游内部版本可以包含 `beta`，渠道由官方 Actions 运行和附件 ID 确定。请用独立安装目录保留通用版。加速包提供完整 ZIP 和 `manifest.json`，不使用通用版差分文件。ZIP 包含 arm64 动态库、`resource/`、`LICENSE`、第三方声明和指向具体提交的 `SOURCE.md`。用户设备不需要安装 Python、Git、Xcode 或命令行工具。
 
 ## 触发和验证
 
@@ -16,12 +16,22 @@ python3 -B -m unittest -bv test_alpha test_delta coreml.checks_test
 python3 -Bu -m coreml.targets
 ```
 
+## Ubuntu 优先构建
+
+定时任务与普通推送优先在 Ubuntu 上完成。只有首次构建五模型包、找不到可用基线，或原生构建输入改变时才申请 macOS runner。若要禁止自动任务排队，在仓库 Actions Variables 中设置 `COREML_UBUNTU_ONLY=true`。此时没有可复用构建就跳过加速包并在任务摘要中说明，通用版更新照常进行。维护者可手动运行工作流并勾选 `publish` 刷新缺少的版本。手动运行在必要时仍会使用 Mac。
+
+[复用逻辑](reuse.py)在最近 100 条发布中查找上一个 r2 包，核对 Actions 发布者、构建提交、附件大小与 SHA-256。通过 `replay_from` 直接定位实际在 Mac 上回放过的原始包。不会从另一个重打包版本逐次修改动态库。来源或摘要异常时停止发布。
+
+- [输入摘要](baseline.py) `native_inputs` 包括上游 MaaCore 源码树、头文件、构建配置、第三方依赖、补丁和转换脚本、回放代码与样本、官方 arm64 依赖切片、ONNX、OCR 字典及配置和识别样本。独立的任务、关卡和活动资源可随官方包更新。
+- 输入一致时，Ubuntu 从本次官方 ZIP 提取游戏资源及依赖切片，从原生包复用五份编译模型和两份动态库。只更新两个库中预留的定长版本字段，使用按 SHA-256 锁定的 `rcodesign` 重新做 ad-hoc 签名。独立 Ubuntu 任务从原生包重做签名，对比完整动态库字节，并执行发布前审核。
+- 清单的 `checks` 是 `replay_from` 指定的 Mac 回放记录。资源更新包不会在 Ubuntu 执行 Core ML。客户端安装前仍会实际加载本次核心与资源并核对版本。若本次运行生成了原生包，`replay_from` 即为本次标签。
+
 ## 权重更新和构建
 
-1. [Ubuntu 预检](preflight.py)读取同一提交的三个 ONNX 文件，检查 MaaUtils、MaaDeps 和补丁上下文。用[固定依赖](requirements-linux.txt)对原始图及变换后的图分别执行 CPU 推理，检查输入输出、有限值和分类器结果。方向模型去掉的 LogSoftmax 在比对时补回，血条模型执行 FP16 图变换。只向 Mac 传递三份原始文件的 SHA-256。
-2. Mac 只读任务重新核对源码、依赖及官方 Actions 外层 ZIP，验证内层运行库的 ONNX 摘要与预检一致。[转换脚本](models.py)使用 ONNX Runtime Core ML EP 生成并实际加载 `.mlmodelc`。Ubuntu 无法执行这一步。技能和朝向用 NeuralNetwork，血条用 MLProgram。每个模型按原权重、转换代码、依赖锁、架构、系统和 SDK 版本独立缓存。只有权重改变且其余条件不变时，其他模型可继续命中缓存。动态库同时绑定原权重及编译文件的摘要。
-3. 每个新 Alpha 从确切源码构建 MaaCore 和 MaaUtils，其他依赖取原版 arm64 切片。打包后重新解压，核对动态库架构、签名、依赖和实际版本。
-4. [离线回放](check.py)使用 [6 张带摘要的公开战斗样本](samples.json)和合成宿舍时钟，不连接设备。独立进程验证原生 ONNX、Core ML、单模型资源覆盖和全部模型缺失。检查分类结果、血条框重合度、三种内存图像格式和异常输入。计数器可发现静默回退。实际运行使用 CPU 和 Neural Engine 组合，CI 通过只说明 Core ML 接口确实被调用，不能证明特定硬件上的神经网络引擎占用率或整局加速幅度。
+1. [Ubuntu 预检](preflight.py)读取同一提交的五个 ONNX 文件，检查 MaaUtils、MaaDeps 和补丁上下文。用[固定依赖](requirements-linux.txt)对原始图及变换后的图分别执行 CPU 推理，检查输入输出、有限值和分类器结果。方向模型去掉的 LogSoftmax 在比对时补回，血条模型执行 FP16 图变换。两条构建路径都要核对官方底包中五份原始文件的 SHA-256。
+2. 需要更新原生组件时，Mac 只读任务重新核对源码、依赖及官方 Actions 外层 ZIP，验证内层运行库的 ONNX 摘要与预检一致。[转换脚本](models.py)使用 ONNX Runtime Core ML EP 生成并实际加载 `.mlmodelc`。Ubuntu 无法执行这一步。技能和朝向用 NeuralNetwork，血条与两份 FP32 文字模型用 MLProgram。每个模型按原权重、转换代码、依赖锁、架构、系统和 SDK 版本独立缓存。只有权重改变且其余条件不变时，其他模型可继续命中缓存。动态库同时绑定原权重及编译文件的摘要。
+3. Mac 从确切源码构建 MaaCore 和 MaaUtils，其他依赖取原版 arm64 切片。打包后重新解压，核对动态库架构、签名、依赖和实际版本。
+4. Mac [离线回放](check.py)使用 [6 张带摘要的公开战斗样本](samples.json)、内置中文识别图和合成宿舍时钟，不连接设备。独立进程验证原生 ONNX、Core ML、技能和文字识别权重覆盖和全部模型缺失。检查分类结果、血条框重合度、三种内存图像格式和异常输入。计数器可发现静默回退。战斗模型使用 CPU 和 Neural Engine，文字模型使用 CPU 和 GPU，CI 通过只说明 Core ML 接口确实被调用，不能证明特定硬件上的神经网络引擎占用率或整局加速幅度。
 5. [Linux 校验](release.py)再次核对上游和当前运行身份，逐文件比较官方资源和依赖切片，核对模型文件及 ZIP 摘要。发布端不执行 Mac 产物。只有主分支的发布任务持有写权限。通过草稿 ID 上传并校验，预发布固定关闭 latest。中断时优先在原运行中单独重试失败任务，以便复用同一产物。遇到已公开版本、异源草稿或摘要不匹配时不会覆盖。
 
 ## C++ 增量编译
