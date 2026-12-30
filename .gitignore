@@ -1,3 +1,7 @@
 __pycache__/
 *.zip
 .DS_Store
+/upstream/
+/work/
+/dist/
+/cache/

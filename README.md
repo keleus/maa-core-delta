@@ -1,6 +1,6 @@
 # MaaCore macOS 完整包与增量补丁
 
-为 [MaaMyGO](https://github.com/keleus/maa-mygo) 提供的非官方分发仓库。MaaCore 由 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) 构建。本仓库不改动官方运行库，也不发布 MaaMyGO 应用或独立的游戏资源热更新。
+为 [MaaMyGO](https://github.com/keleus/maa-mygo) 提供的非官方分发仓库。通用镜像和增量补丁对应 [MaaAssistantArknights](https://github.com/MaaAssistantArknights/MaaAssistantArknights) 的原始构建。另有独立发布的 [Apple Silicon 加速包](#apple-silicon-加速包)。本仓库不发布 MaaMyGO 应用或独立的游戏资源热更新。
 
 [最新稳定版](https://github.com/keleus/maa-core-delta/releases/latest) · [全部版本与公测版](https://github.com/keleus/maa-core-delta/releases)
 
@@ -9,6 +9,16 @@
 - **稳定版或公测版首次安装或缺少核心**时使用 `MAA-<版本>-macos-runtime-universal.zip`。文件名、文件大小和 SHA-256 都与官方 GitHub Release 一致。
 - **已有旧版**时，由支持增量的 MaaMyGO 选择 `MaaCore-<旧版>-to-<新版>-macos-universal.delta.zip`。仅支持列出的直达路径。请勿将补丁解压到运行目录。
 - 每个版本的 `manifest.json` 列出完整包、来源、补丁基线和 SHA-256。安装前应独立核对[官方发布](https://github.com/MaaAssistantArknights/MaaAssistantArknights/releases)的完整包大小和 SHA-256。
+
+## Apple Silicon 加速包
+
+这是独立的非官方 MaaCore 运行库，供明确选择它的 macOS 14+ arm64 客户端使用。版本以 `coreml-r1-` 开头，ZIP 以 `-macos-arm64.zip` 结尾。上游即使是稳定版，加速包也标为预发布，不会更改 `releases/latest`。通用版更新器继续使用原有渠道。请勿把加速包当作官方完整包或增量补丁覆盖安装。
+
+- 技能就绪、部署方向和干员血条使用 Core ML。计算单元由系统调度，首次加载有额外成本。文字识别沿用原版模型，支持客户端在内存中直接提交图片。
+- 保留原始 ONNX。模型缺失、加载失败、资源层替换权重时，受影响的模型回退到 MaaCore 原有推理路径。运行前设置 `MAA_MYGO_DISABLE_COREML=1` 可全局关闭。还原通用版请切回同渠道原始运行库，保留其完整资源。
+- 这是 ad-hoc 签名的开发构建，未经 Developer ID 签名和公证。独立清单记录原始附件、源码提交、包摘要、模型指纹及验证结果。校验时请使用对应加速版 Release 上 ZIP 的 SHA-256。
+
+[自动构建记录](https://github.com/keleus/maa-core-delta/actions/workflows/coreml.yml) · [兼容性、验证及维护说明](coreml/README.md)
 
 ## Alpha 内测版
 
