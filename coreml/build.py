@@ -12,7 +12,8 @@ import unicodedata
 from zipfile import ZipFile, ZIP_DEFLATED
 
 import delta
-from . import check, models
+from . import check, compiler, models
+from .compiler import dependency
 from .models import HERE, digest
 from .targets import REPO, UPSTREAM, SHA, Target
 
@@ -27,15 +28,6 @@ REBUILT = {"libMaaCore.dylib", "libMaaUtils.dylib"}
 
 def output(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
-
-
-def dependency(url, path, pin):
-    if not path.exists():
-        subprocess.run(["curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", str(128 << 20),
-                        "--retry", "3", "--connect-timeout", "15", "--max-time", "300",
-                        "-o", path, url], check=True)
-    if digest(path) != pin["sha256"]:
-        raise ValueError(f"unexpected dependency: {path.name}")
 
 
 def validate_source(source, target):
@@ -61,10 +53,32 @@ def prepare_source(source, work):
     deps.mkdir(exist_ok=True)
     subprocess.run(["tar", "-xf", work / "deps.tar.xz", "-C", deps], check=True)
     patch_core(source)
+    isolate_version(source)
+
+
+def isolate_version(source):
+    utils = source / "src/MaaUtils"
+    config = utils / "cmake/version.cmake"
+    text = config.read_text()
+    flag = 'add_compile_definitions(MAA_VERSION="${MAA_HASH_VERSION}")'
+    if text.count(flag) != 1:
+        raise ValueError("MaaUtils version definition changed")
+    config.write_text(text.replace(flag, ""))
+    core = source / "src/MaaCore"
+    with (core / "CMakeLists.txt").open("a") as cmake:
+        cmake.write("\n" + (HERE / "version.cmake").read_text() + "\n")
 
 
 def patch_core(source, *, dry_run=False):
     core = source / "src/MaaCore"
+    # Inline timestamps in Logger.hpp otherwise recompile almost every object.
+    logger = core / "Utils/Logger.hpp"
+    text = logger.read_text()
+    stamp = '"Built at", __DATE__, __TIME__'
+    if text.count(stamp) != 3:
+        raise ValueError("MaaCore build timestamp changed")
+    if not dry_run:
+        logger.write_text(text.replace(stamp, '"Built at", ::mygo::buildTimestamp()'))
     flags = ["--dry-run"] if dry_run else []
     for patch in ("common", "battle"):
         subprocess.run(["/usr/bin/patch", *flags, "-f", "-d", core, "-p1", "-F", "0", "-i", HERE / (patch + ".patch")],
@@ -112,18 +126,12 @@ def prepare(target, source, work, expected):
     verify_preflight(runtime, expected)
     (work / "base.txt").write_text(base)
     keys = models.cache_ids(runtime)
+    keys["objects"] = compiler.cache_prefix(PINS)
     if dest := os.environ.get("GITHUB_OUTPUT"):
         with Path(dest).open("a") as f:
             for name, key in keys.items():
                 print(f"{name}={key}", file=f)
     print("Verified upstream", target.commit, target.runtime.digest, keys, flush=True)
-
-
-def compile_core(source, build, version):
-    subprocess.run(["cmake", "-S", source, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                    f"-DMAA_HASH_VERSION={version}", "-DWITH_MAC_SCK=ON", "-DWITH_EXTRA_CALLERS=ON",
-                    "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=14.0"], check=True)
-    subprocess.run(["cmake", "--build", build, "--target", "MaaCore", "--parallel", "3"], check=True)
 
 
 def check_libraries(runtime):
@@ -224,7 +232,7 @@ def build(target, source, work, cache, dist):
     runtime = work / target.version(base)
     prepare_source(source, work)
     identity = models.prepare(runtime, cache, source / "src/MaaCore/MacModelHashes.h")
-    compile_core(source, work / "build", runtime.name)
+    compiler.compile_core(source, work / "build", runtime.name, cache / "objects", PINS)
     install_libraries(work / "build", runtime)
     package(target, source, runtime, base, identity, dist, work / "fixtures")
 

@@ -40,6 +40,7 @@ jobs:
           path: upstream
           sparse-checkout: |
             src/MaaCore/Config
+            src/MaaCore/Utils
             src/MaaCore/Vision/Battle
             tools
             resource/onnx
@@ -104,6 +105,12 @@ jobs:
         with:
           path: cache/bars
           key: ${{ steps.prepare.outputs.bars }}
+      - name: Restore C++ objects across compatible Alpha builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: cache/objects
+          key: ${{ steps.prepare.outputs.objects }}${{ fromJSON(inputs.target).commit }}-${{ hashFiles('coreml/native/**', 'coreml/*.patch', 'coreml/*.cmake', 'coreml/build.py', 'coreml/compiler.py', 'coreml/models.py', 'coreml/requirements.txt') }}
+          restore-keys: ${{ steps.prepare.outputs.objects }}
       - name: Compile, verify arm64 signatures, replay ZIP and test fallback
         run: python -Bu -m coreml.build build
       - id: pack

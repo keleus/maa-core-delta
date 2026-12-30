@@ -11,7 +11,7 @@ from zipfile import ZipFile
 import alpha
 import delta
 import publish
-from . import build, check, models, release, targets
+from . import build, check, compiler, models, release, targets
 from .targets import Target
 
 SHA = "a" * 40
@@ -112,6 +112,67 @@ class Integrity(unittest.TestCase):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
         self.tmp = Path(workspace.name)
+
+    def test_object_cache_tracks_tools_and_ignores_ambient_configuration(self):
+        with patch.object(compiler.subprocess, "check_output", side_effect=["clang", "a", "clang", "b", "clang", "a"]):
+            first = compiler.cache_prefix(build.PINS)
+            self.assertNotEqual(first, compiler.cache_prefix(build.PINS))
+            self.assertNotEqual(first, compiler.cache_prefix({"MaaUtils": "changed"}))
+        objects = self.tmp / "objects"
+        with patch.dict(os.environ, CCACHE_REMOTE_STORAGE="http://example.invalid", CCACHE_SLOPPINESS="time_macros",
+                        CCACHE_CONFIGPATH="bad"):
+            env = compiler.environment(self.tmp, objects, "/src", first)
+        self.assertNotIn("CCACHE_REMOTE_STORAGE", env)
+        self.assertNotIn("CCACHE_SLOPPINESS", env)
+        self.assertEqual(env["CCACHE_COMPILERCHECK"], "content")
+        self.assertEqual(Path(env["CCACHE_CONFIGPATH"]).read_text(), "")
+        self.assertEqual(env["CCACHE_NAMESPACE"], first)
+        self.assertNotEqual(Path(env["CCACHE_CONFIGPATH"]).parent, objects)
+
+    def test_unverified_launcher_cannot_run(self):
+        archive = self.tmp / (compiler.ARCHIVE + ".tar.gz")
+        archive.write_bytes(b"corrupt")
+        with self.assertRaisesRegex(ValueError, "dependency"):
+            compiler.launcher(self.tmp, self.tmp)
+        self.assertFalse((self.tmp / "ccache").exists())
+
+    def test_prune_thinlto_across_toolchains(self):
+        root = self.tmp / "thinlto"
+        for i in (1, 2):
+            folder = root / f"mac-objects-v1-{i}"
+            folder.mkdir(parents=True)
+            item = folder / "llvmcache-object"
+            item.write_bytes(b"1234")
+            os.utime(item, (i, i))
+        (root / "mac-objects-v1-link").symlink_to(self.tmp)
+        keep = self.tmp / "llvmcache-test"
+        keep.write_bytes(b"outside")
+        compiler.prune_lto(root, 4)
+        self.assertEqual(list(root.glob("mac-objects-v1-?/llvmcache-*")), [item])
+        self.assertTrue(keep.exists())
+
+    def test_version_and_time_are_isolated(self):
+        utils = self.tmp / "src/MaaUtils/cmake"
+        core = self.tmp / "src/MaaCore"
+        utils.mkdir(parents=True)
+        (core / "Utils").mkdir(parents=True)
+        config = utils / "version.cmake"
+        config.write_text('add_compile_definitions(MAA_VERSION="${MAA_HASH_VERSION}")')
+        build.isolate_version(self.tmp)
+        self.assertNotIn("MAA_VERSION", config.read_text())
+        cmake = (core / "CMakeLists.txt").read_text()
+        self.assertIn("MacVersion.cpp", cmake)
+        self.assertIn("Logger.cpp", cmake)
+        logger = core / "Utils/Logger.hpp"
+        original = 'trace("Built at", __DATE__, __TIME__);\n' * 3
+        logger.write_text(original)
+        with patch.object(build.subprocess, "run"):
+            build.patch_core(self.tmp, dry_run=True)
+            self.assertEqual(logger.read_text(), original)
+            build.patch_core(self.tmp)
+        self.assertNotIn("__TIME__", logger.read_text())
+        with self.assertRaisesRegex(ValueError, "timestamp"):
+            build.patch_core(self.tmp, dry_run=True)
 
     def test_corrupt_cache_cannot_generate_header(self):
         source = self.tmp / "runtime"
