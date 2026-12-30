@@ -25,11 +25,16 @@ jobs:
           persist-credentials: false
       - name: Prepare cross-linker and pinned signing tool
         run: |
-          if ! command -v ld64.lld; then
+          if ! command -v ld.lld; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends lld
           fi
-          bash coreml/signing-tool.sh >> "$GITHUB_PATH"
+          # Ubuntu's unversioned lld package exposes only some driver names.
+          # Select the Mach-O driver through argv[0] of the same LLVM binary.
+          tools=$(bash coreml/signing-tool.sh)
+          ln -s "$(command -v ld.lld)" "$tools/ld64.lld"
+          "$tools/ld64.lld" --version
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Cross-compile native version fields and reproduce both signed libraries
         run: python3 -Bu -m coreml.signing_test
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
