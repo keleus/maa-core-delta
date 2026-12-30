@@ -1,0 +1,40 @@
+name: Test Core ML version stamping on Ubuntu
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/coreml-r2, ci/coreml-arm64]
+    paths:
+      - .github/workflows/coreml-signing-test.yml
+      - coreml/native/MacVersion*
+      - coreml/baseline.py
+      - coreml/reuse.py
+      - coreml/signing-tool.sh
+      - coreml/signing_test.py
+
+permissions:
+  contents: read
+
+jobs:
+  signing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare cross-linker and pinned signing tool
+        run: |
+          if ! command -v ld64.lld; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends lld
+          fi
+          bash coreml/signing-tool.sh >> "$GITHUB_PATH"
+      - name: Cross-compile native version fields and reproduce both signed libraries
+        run: python3 -Bu -m coreml.signing_test
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: version-fixtures-only
+          path: version-fixtures/*.dylib
+          if-no-files-found: error
+          retention-days: 1
