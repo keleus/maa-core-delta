@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import subprocess
 import tempfile
 from zipfile import ZipFile, ZIP_STORED
 
@@ -32,6 +33,25 @@ class Alpha(Runtime):
     @property
     def url(self):
         return f"https://nightly.link/{UPSTREAM}/actions/artifacts/{self.artifact}.zip"
+
+    def download(self, folder):
+        path = folder / self.name
+        if not path.exists():
+            # Prefer the authenticated Actions endpoint over nightly.link.
+            # Both routes are verified against GitHub's artifact size and SHA-256.
+            print(f"Downloading {self.name} via Actions API", flush=True)
+            try:
+                with path.open("xb") as output:
+                    result = subprocess.run(
+                        ["gh", "api", f"repos/{UPSTREAM}/actions/artifacts/{self.artifact}/zip"],
+                        stdout=output, timeout=600)
+            except (OSError, subprocess.SubprocessError):
+                path.unlink(missing_ok=True)
+            else:
+                if result.returncode == 0 and path.stat().st_size == self.size and delta.sha256(path) == self.digest:
+                    return path
+                path.unlink(missing_ok=True)
+        return super().download(folder)
 
     def unpack(self, folder):
         outer = self.download(folder)

@@ -91,15 +91,6 @@ def graph(path, spec):
 
 
 def assemble(target, work, dest):
-    # Prefer the authenticated Actions endpoint. Alpha.unpack verifies both
-    # size and GitHub's SHA-256 for either download route before using the ZIP.
-    runtime = target.runtime
-    path = work / runtime.name
-    with path.open("xb") as output:
-        result = subprocess.run(["gh", "api", f"repos/{publish.UPSTREAM}/actions/artifacts/{runtime.artifact}/zip"],
-                                stdout=output, timeout=600)
-    if result.returncode:
-        path.unlink()
     original, base = build.official(target, work)
     version = target.version(base)
     with ZipFile(original) as z:

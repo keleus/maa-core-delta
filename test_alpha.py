@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -80,3 +81,56 @@ class AlphaTests(unittest.TestCase):
               patch("alpha.publish_alpha") as publish):
             alpha.sync(True)
             publish.assert_not_called()
+
+    def test_download_prefers_actions_api_and_falls_back_to_nightly(self):
+        payload = b"verified-actions-zip"
+        sample = self.root / "sample.bin"
+        sample.write_bytes(payload)
+        target = alpha.Alpha("alpha-77-456", len(payload), delta.sha256(sample), 456, 123, "a" * 40)
+        expected_gh = ["gh", "api", f"repos/{alpha.UPSTREAM}/actions/artifacts/456/zip"]
+
+        def run_with(gh_handler):
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd[0])
+                if cmd[0] == "gh":
+                    self.assertEqual(cmd, expected_gh)
+                    return gh_handler(cmd, kwargs["stdout"])
+                self.assertEqual(cmd[0], "curl")
+                self.assertEqual(cmd[-1], target.url)
+                Path(cmd[cmd.index("-o") + 1]).write_bytes(payload)
+                return subprocess.CompletedProcess(cmd, 0)
+
+            return calls, fake_run
+
+        folder = self.root / "api-ok"
+        folder.mkdir()
+        calls, fake_run = run_with(lambda cmd, out: (out.write(payload), subprocess.CompletedProcess(cmd, 0))[1])
+        with patch("subprocess.run", side_effect=fake_run):
+            path = target.download(folder)
+            self.assertEqual(path.read_bytes(), payload)
+        self.assertEqual(calls, ["gh"])
+
+        def raise_timeout(cmd, out):
+            raise subprocess.TimeoutExpired(cmd, 600)
+
+        for name, handler in [
+            ("nonzero", lambda cmd, out: (out.write(b"partial"), subprocess.CompletedProcess(cmd, 1))[1]),
+            ("corrupt", lambda cmd, out: (out.write(b"x" * len(payload)), subprocess.CompletedProcess(cmd, 0))[1]),
+            ("timeout", raise_timeout),
+        ]:
+            sub = self.root / name
+            sub.mkdir()
+            calls, fake_run = run_with(handler)
+            with patch("subprocess.run", side_effect=fake_run):
+                path = target.download(sub)
+                self.assertEqual(path.read_bytes(), payload)
+            self.assertEqual(calls, ["gh", "curl"])
+
+        cached = self.root / "corrupt-cache"
+        cached.mkdir()
+        (cached / target.name).write_bytes(b"x" * len(payload))
+        with patch("subprocess.run") as run, self.assertRaises(ValueError):
+            target.download(cached)
+        run.assert_not_called()
